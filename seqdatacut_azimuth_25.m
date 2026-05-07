@@ -32,7 +32,6 @@ INPUT_LEN_1200 = SIG_W      + (N_SEQ - 1) * STEP;   % 4272
 % RT / mixed 参数
 q             = 3;       % 方位向上采样倍率
 As            = 0.6;     % RT 阈值系数
-TRANS_WIDTH   = 64;      % mixed 边界平滑宽度
 EDGE_BUFFER   = 50;      % mixed 能量对齐 buffer
 
 % 数据集命名
@@ -43,7 +42,7 @@ rng(42);
 %% ==================== 参数加载 ====================
 S60 = load("FS60_params.mat");
 
-%% ==================== 全局 512 有效轴模式 ====================
+% 高低采样率mask
 % H(640) - L(896) - H(512) - L(896) - H(640)
 global_mode_mask_512 = build_global_mode_mask_512(LOGIC_LEN_512);
 
@@ -65,7 +64,6 @@ if ~exist(TEST_L_DIR,   'dir'), mkdir(TEST_L_DIR);   end
 global_train_idx = 1;
 global_test_idx  = 1;
 
-%% ==================== 主循环 ====================
 for d = 1:length(DIR_LIST)
     tic;
     ROOT_DIR = DIR_LIST(d);
@@ -95,7 +93,6 @@ for d = 1:length(DIR_LIST)
     % 载入该底图归一化参数文件
     THpath = fullfile(ROOT_DIR, ROOT_DIR + ".mat");
     load(THpath);
-    norm_ctx = collect_norm_context_from_workspace();
 
     fprintf('\n[%s] 共 %d 条轨迹 | 训练集: %d 条 (%.1f%%) | 测试集: %d 条\n', ...
         ROOT_DIR, num_files, length(train_files), ...
@@ -121,10 +118,6 @@ for d = 1:length(DIR_LIST)
             channel_60_input = channel_60_clean;
 
             [h60, width60] = size(channel_60_clean);
-            if h60 < SIG_H
-                warning('60MHz 数据高度不足 %d，跳过: %s', SIG_H, filepath);
-                continue;
-            end
 
             % 能切出 1200x4272 大块的起点
             max_start = width60 - INPUT_LEN_1200 + 1;
@@ -164,20 +157,85 @@ for d = 1:length(DIR_LIST)
                         get_frame_mode_masks(global_mode_mask_512, k, STEP, PATCH_SIZE, SIG_W, VALID_MARGIN);
 
                     % ---------- GT 成像 ----------
-                    [img_gt_db_600, img_gt_l_600] = imaging_interface( ...
-                        signal60_clean_patch, [], [], "gt", ...
-                        S60, q, TRANS_WIDTH, EDGE_BUFFER, IMG_VALID, norm_ctx);
-
-                    % ---------- input 成像 ----------
-                    [img_in_db_600, img_in_l_600] = imaging_interface( ...
-                        signal60_input_patch, U_master_patch, mode_mask_1200, frame_mode, ...
-                        S60, q, TRANS_WIDTH, EDGE_BUFFER, IMG_VALID, norm_ctx);
-
-                    % ---------- 600 -> 512 ----------
+                    RC_gt   = Range_Compress(signal60_clean_patch, S60.fc, S60.tnrn, S60.gama, S60.R0, S60.C, S60.Fs, S60.Tp);
+                    RCMC_gt = RCMC(RC_gt, S60.lambda, S60.fnrn, S60.fnan, S60.R0, S60.C, S60.v);
+                    IMG_gt  = SAR_Imaging(RCMC_gt, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
+                    roi_gt = abs(IMG_gt(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
+                    img_gt_db_600  = single(sar_normalize_modality(roi_gt, V_MAX_GT, V_MIN_GT));
+                    img_gt_l_600 = single(minmaxnormalize_image(roi_gt, V_MAX_GT_L, V_MIN_GT_L));
+                    % subplot(121);imagesc(img_gt_db_600);axis image;colormap gray;
+                    % subplot(122);imagesc(img_gt_l_600);axis image;colormap gray;
                     seq_GT(:,:,k)      = crop_center(img_gt_db_600, PATCH_SIZE);
                     seq_GT_L(:,:,k)    = crop_center(img_gt_l_600,  PATCH_SIZE);
-                    seq_input(:,:,k)   = crop_center(img_in_db_600, PATCH_SIZE);
-                    seq_input_L(:,:,k) = crop_center(img_in_l_600,  PATCH_SIZE);
+
+                    % ---------- input 成像 ----------
+                     switch string(frame_mode)
+                        case "low"
+                            % 全低采样率
+                            channel_1bit_low = quantize_1bit_with_U(signal60_input_patch, U_master_patch(:, 1:3:end));
+                            RC_low = Range_Compress(channel_1bit_low, S60.fc, S60.tnrn, S60.gama, S60.R0, S60.C, S60.Fs, S60.Tp);
+                            RCMC_low = RCMC(RC_low, S60.lambda, S60.fnrn, S60.fnan, S60.R0, S60.C, S60.v);
+                            IMG_low  = SAR_Imaging(RCMC_low, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
+                            roi_low = abs(IMG_low(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
+                            norm_gt_low = single(sar_normalize_modality(roi_low, V_MAX_60, V_MIN_60));
+                            norm_L_low = single(minmaxnormalize_image(roi_low, V_MAX_60_L, V_MIN_60_L));
+                            % subplot(121);imagesc(norm_gt_high);axis image;colormap gray;
+                            % subplot(122);imagesc(norm_L_high);axis image;colormap gray;
+                            seq_input(:,:,k)   = crop_center(norm_gt_low, PATCH_SIZE);
+                            seq_input_L(:,:,k) = crop_center(norm_L_low,  PATCH_SIZE);
+
+                        case "high"
+                            % 上采样
+                            signal60_patch_high = azimuth_upsample_fft(signal60_input_patch, q);
+                            % RT阈值1bit量化
+                            channel_1bit_high = quantize_1bit_with_U(signal60_patch_high, U_master_patch);
+                            % RC
+                            RC_high = Range_Compress(channel_1bit_high, S60.fc, S60.tnrn, S60.gama, S60.R0, S60.C, S60.Fs, S60.Tp);
+                            % 下采样
+                            RC_crop = crop_azimuth_doppler_to_width(RC_high, S60.nan);
+                            % 低采样率参数下继续成像
+                            RCMC_crop = RCMC(RC_crop, S60.lambda, S60.fnrn, S60.fnan, S60.R0, S60.C, S60.v);
+                            IMG_high  = SAR_Imaging(RCMC_crop, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
+                            roi_crop = abs(IMG_high(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
+                            norm_gt_high   = single(sar_normalize_modality(roi_crop, V_MAX_180, V_MIN_180));
+                            norm_L_high = single(minmaxnormalize_image(roi_crop, V_MAX_180_L, V_MIN_180_L));
+                            % subplot(121);imagesc(norm_gt_high);axis image;colormap gray;
+                            % subplot(122);imagesc(norm_L_high);axis image;colormap gray;
+                            seq_input(:,:,k)   = crop_center(norm_gt_high, PATCH_SIZE);
+                            seq_input_L(:,:,k) = crop_center(norm_L_high,  PATCH_SIZE);
+                
+                        case "mixed"
+                            % 上采样
+                            signal60_patch_high = azimuth_upsample_fft(signal60_input_patch, q);
+                            % RT阈值1bit量化
+                            channel_1bit_high = quantize_1bit_with_U(signal60_patch_high, U_master_patch);
+                            % RC
+                            RC_high = Range_Compress(channel_1bit_high, S60.fc, S60.tnrn, S60.gama, S60.R0, S60.C, S60.Fs, S60.Tp);
+                            % 下采样,得上采样RC
+                            RC_up = crop_azimuth_doppler_to_width(RC_high, S60.nan);
+                            
+                            % 原数据RC
+                            channel_rt_1bit_60 = quantize_1bit_with_U(signal60_input_patch, U_master_patch(:, 1:3:end));
+                            RC_down   = Range_Compress(channel_rt_1bit_60, S60.fc, S60.tnrn, S60.gama, S60.R0, S60.C, S60.Fs, S60.Tp);
+                            
+                            % 拼接q3和q1的RC
+                            % 能量对齐
+                            [RC_mix, info] = energy_crop(RC_up, RC_down, mode_mask_1200, EDGE_BUFFER);
+
+                            % 低采样率参数下继续成像
+                            RCMC_mix = RCMC(RC_mix, S60.lambda, S60.fnrn, S60.fnan, S60.R0, S60.C, S60.v);
+                            IMG_mix  = SAR_Imaging(RCMC_mix, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
+                            roi_mix = abs(IMG_mix(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
+                            norm_gt_mix   = single(sar_normalize_modality(roi_mix, V_MAX_60, V_MIN_60));
+                            norm_L_mix = single(minmaxnormalize_image(roi_mix, V_MAX_60_L, V_MIN_60_L));
+                            % subplot(121);imagesc(norm_gt_mix);axis image;colormap gray;
+                            % subplot(122);imagesc(norm_L_mix);axis image;colormap gray;
+                            seq_input(:,:,k)   = crop_center(norm_gt_mix, PATCH_SIZE);
+                            seq_input_L(:,:,k) = crop_center(norm_L_mix,  PATCH_SIZE);
+                
+                        otherwise
+                            error('未知 frame_mode: %s', string(frame_mode));
+                    end
 
                     frame_mode_id(k)       = encode_frame_mode(frame_mode);
                     mode_mask_512_all(k,:) = uint8(mode_mask_512);
@@ -225,10 +283,12 @@ end
 
 fprintf('\n🎉 全部完成。\n');
 
+
 %% =========================================================
 %% ==================== 局部函数区 =========================
 %% =========================================================
 
+% 获取全局掩膜
 function global_mode_mask_512 = build_global_mode_mask_512(logic_len)
     assert(logic_len == 3584, '当前固定逻辑长度应为 3584');
     global_mode_mask_512 = false(1, logic_len);  % false=low, true=high
@@ -239,22 +299,7 @@ function global_mode_mask_512 = build_global_mode_mask_512(logic_len)
     global_mode_mask_512(2945:3584)   = true;
 end
 
-function norm_ctx = collect_norm_context_from_workspace()
-    cand = {
-        'V_MAX_GT','V_MIN_GT','V_MAX_GT_L','V_MIN_GT_L', ...
-        'V_MAX_60','V_MIN_60','V_MAX_60_L','V_MIN_60_L', ...
-        'V_MAX_180','V_MIN_180','V_MAX_180_L','V_MIN_180_L', ...
-        'V_MAX_RT','V_MIN_RT','V_MAX_RT_L','V_MIN_RT_L'
-    };
-
-    norm_ctx = struct();
-    for i = 1:numel(cand)
-        if evalin('caller', sprintf("exist('%s','var')", cand{i}))
-            norm_ctx.(cand{i}) = evalin('caller', cand{i});
-        end
-    end
-end
-
+% 裁剪4000+的整体信号块
 function seq_block = extract_sequence_block_60mhz(channel_60, block_start, sig_h, block_len)
     row_end = sig_h;
     col_end = block_start + block_len - 1;
@@ -269,6 +314,7 @@ function seq_block = extract_sequence_block_60mhz(channel_60, block_start, sig_h
     seq_block = channel_60(1:row_end, block_start:col_end);
 end
 
+% 一次生成全局RT阈值
 function [U_master_seq, sigma_seq, A_rt] = build_master_threshold_seq(seq60_input, q, As)
     seq_up = azimuth_upsample_fft(seq60_input, q);   % [1200 x (3*4272)]
 
@@ -279,6 +325,7 @@ function [U_master_seq, sigma_seq, A_rt] = build_master_threshold_seq(seq60_inpu
     U_master_seq = A_rt * exp(1i * phi_seq);         % [1 x (3*4272)]
 end
 
+% 从整段序列信号中截取一patch的信号（1200，1200）
 function [signal60_clean_patch, signal60_input_patch, U_master_patch] = ...
     get_frame_patches(seq60_clean, seq60_input, U_master_seq, k, step, sig_w, q)
 
@@ -293,6 +340,7 @@ function [signal60_clean_patch, signal60_input_patch, U_master_patch] = ...
     U_master_patch = U_master_seq(fine_s:fine_e);   % [1 x 3600]
 end
 
+% 生成一patch的信号对应的掩码（1200，1200）
 function [mode_mask_512, mode_mask_1200, frame_mode] = ...
     get_frame_mode_masks(global_mode_mask_512, k, step, patch_size, sig_w, valid_margin)
 
@@ -318,163 +366,8 @@ function [mode_mask_512, mode_mask_1200, frame_mode] = ...
     end
 end
 
-function [img_db_600, img_l_600] = imaging_interface( ...
-    signal60_patch, U_master_patch, mode_mask_1200, frame_mode, ...
-    S60, q, trans_width, edge_buffer, img_valid, norm_ctx)
 
-    switch string(frame_mode)
-        case "gt"
-            RC = Range_Compress( ...
-                signal60_patch, ...
-                S60.fc, S60.tnrn, S60.gama, S60.R0, S60.C, S60.Fs, S60.Tp);
-            norm_key = "gt";
-
-        case "low"
-            RC = build_low_rc(signal60_patch, U_master_patch, S60, q);
-            norm_key = "low";
-
-        case "high"
-            RC = build_high_rc(signal60_patch, U_master_patch, S60, q);
-            norm_key = "high";
-
-        case "mixed"
-            [RC, ~] = build_mixed_rc_from_master( ...
-                signal60_patch, U_master_patch, mode_mask_1200, ...
-                S60, q, trans_width, edge_buffer);
-            norm_key = "mixed";
-
-        otherwise
-            error('未知 frame_mode: %s', string(frame_mode));
-    end
-
-    RCMC_out = RCMC(RC, S60.lambda, S60.fnrn, S60.fnan, S60.R0, S60.C, S60.v);
-    IMG = SAR_Imaging(RCMC_out, S60.lambda, S60.Fs, S60.R0, S60.C, ...
-                      S60.v, S60.tnan, S60.Ta, S60.prf);
-
-    roi600 = extract_valid_image(abs(IMG), S60, img_valid);
-    [img_db_600, img_l_600] = normalize_roi_pair(roi600, norm_key, norm_ctx);
-end
-
-function RC_low = build_low_rc(signal60_patch, U_master_patch, S60, q)
-    [nrn, ~] = size(signal60_patch);
-
-    u_low_vec = U_master_patch(1:q:end);   % 已验证 1:3:end 对齐原 coarse grid
-    U_low = repmat(u_low_vec, nrn, 1);
-
-    sig_low_1bit = quantize_1bit_with_U(signal60_patch, U_low);
-
-    RC_low = Range_Compress( ...
-        sig_low_1bit, ...
-        S60.fc, S60.tnrn, S60.gama, S60.R0, S60.C, S60.Fs, S60.Tp);
-end
-
-function RC_high = build_high_rc(signal60_patch, U_master_patch, S60, q)
-    [nrn, nan0] = size(signal60_patch);
-
-    signal_up = azimuth_upsample_fft(signal60_patch, q);
-    U_high = repmat(U_master_patch, nrn, 1);
-
-    sig_high_1bit = quantize_1bit_with_U(signal_up, U_high);
-
-    RC_high_up = Range_Compress( ...
-        sig_high_1bit, ...
-        S60.fc, S60.tnrn, S60.gama, S60.R0, S60.C, S60.Fs, S60.Tp);
-
-    RC_high = crop_azimuth_doppler_to_width(RC_high_up, nan0);
-end
-
-function [RC_mix, dbg] = build_mixed_rc_from_master( ...
-    signal60_patch, ...
-    U_master_patch, ...
-    mode_mask, ...
-    S60, ...
-    q, ...
-    trans_width, ...
-    edge_buffer)
-
-    [nrn, nan0] = size(signal60_patch);
-    assert(nan0 == 1200, 'signal60_patch 宽度必须是 1200');
-    assert(numel(U_master_patch) == q * nan0, 'U_master_patch 长度必须是 q*1200');
-    assert(numel(mode_mask) == nan0, 'mode_mask 长度必须是 1200');
-
-    mode_mask = reshape(logical(mode_mask), 1, []);
-    dbg = struct();
-
-    u_low_vec = U_master_patch(1:q:end);
-    U_low = repmat(u_low_vec, nrn, 1);
-
-    sig_low_1bit = quantize_1bit_with_U(signal60_patch, U_low);
-    RC_low = Range_Compress( ...
-        sig_low_1bit, ...
-        S60.fc, S60.tnrn, S60.gama, S60.R0, S60.C, S60.Fs, S60.Tp);
-
-    signal_up = azimuth_upsample_fft(signal60_patch, q);
-    U_high = repmat(U_master_patch, nrn, 1);
-
-    sig_high_1bit = quantize_1bit_with_U(signal_up, U_high);
-    RC_high_up = Range_Compress( ...
-        sig_high_1bit, ...
-        S60.fc, S60.tnrn, S60.gama, S60.R0, S60.C, S60.Fs, S60.Tp);
-
-    RC_high = crop_azimuth_doppler_to_width(RC_high_up, nan0);
-
-    if all(~mode_mask)
-        RC_mix = RC_low;
-        dbg.scale_factor = 1;
-        dbg.w_high = zeros(1, nan0);
-        dbg.boundaries = [];
-        return;
-    elseif all(mode_mask)
-        RC_mix = RC_high;
-        dbg.scale_factor = 1;
-        dbg.w_high = ones(1, nan0);
-        dbg.boundaries = [];
-        return;
-    end
-
-    boundaries = find(diff(double(mode_mask)) ~= 0);
-    scale_list = [];
-
-    for b = boundaries
-        left_is_high  = mode_mask(b);
-        right_is_high = mode_mask(b + 1);
-
-        idx_left  = max(1, b - edge_buffer + 1) : b;
-        idx_right = (b + 1) : min(nan0, b + edge_buffer);
-
-        if left_is_high && ~right_is_high
-            p_high = mean(abs(RC_high(:, idx_left)).^2, 'all');
-            p_low  = mean(abs(RC_low(:,  idx_right)).^2, 'all');
-        elseif ~left_is_high && right_is_high
-            p_high = mean(abs(RC_high(:, idx_right)).^2, 'all');
-            p_low  = mean(abs(RC_low(:,  idx_left)).^2, 'all');
-        else
-            continue;
-        end
-
-        if p_high > 0 && p_low > 0
-            scale_list(end + 1) = sqrt(p_low / p_high); %#ok<AGROW>
-        end
-    end
-
-    if isempty(scale_list)
-        scale_factor = 1;
-    else
-        scale_factor = median(scale_list);
-    end
-
-    RC_high = RC_high * scale_factor;
-
-    w_high = build_soft_weight_from_mask(mode_mask, trans_width);
-    W = repmat(w_high, nrn, 1);
-
-    RC_mix = W .* RC_high + (1 - W) .* RC_low;
-
-    dbg.scale_factor = scale_factor;
-    dbg.w_high = w_high;
-    dbg.boundaries = boundaries;
-end
-
+% 附带RT阈值的1bit量化
 function S1 = quantize_1bit_with_U(S, U)
     re = ones(size(S), 'like', real(S));
     im = ones(size(S), 'like', real(S));
@@ -485,34 +378,7 @@ function S1 = quantize_1bit_with_U(S, U)
     S1 = complex(re, im);
 end
 
-function w_high = build_soft_weight_from_mask(mode_mask, trans_width)
-    nan0 = numel(mode_mask);
-    w_high = double(mode_mask);
-
-    half_w = trans_width / 2;
-    assert(mod(trans_width, 2) == 0, 'trans_width 建议取偶数，例如 64');
-
-    boundaries = find(diff(double(mode_mask)) ~= 0);
-
-    for b = boundaries
-        l = max(1, b - half_w + 1);
-        r = min(nan0, b + half_w);
-
-        len = r - l + 1;
-        if len <= 1
-            continue;
-        end
-
-        if mode_mask(b) == 1 && mode_mask(b + 1) == 0
-            ramp = linspace(1, 0, len);
-        else
-            ramp = linspace(0, 1, len);
-        end
-
-        w_high(l:r) = ramp;
-    end
-end
-
+% 方位向上采样
 function S_up = azimuth_upsample_fft(S, q)
     [Nr, Na] = size(S);
     Na_up = q * Na;
@@ -530,6 +396,7 @@ function S_up = azimuth_upsample_fft(S, q)
     S_up = ifft(ifftshift(Sf_up, 2), [], 2) * q;
 end
 
+%% 方位向FFT下采样
 function X_crop = crop_azimuth_doppler_to_width(X, target_width)
     [~, Na_up] = size(X);
     if target_width > Na_up
@@ -538,43 +405,153 @@ function X_crop = crop_azimuth_doppler_to_width(X, target_width)
 
     Xf = fftshift(fft(X, [], 2), 2);
 
-    c = floor(Na_up / 2) + 1;
-    h = floor(target_width / 2);
+    c = floor(Na_up/2) + 1;
+    h = floor(target_width/2);
 
     if mod(target_width, 2) == 0
-        idx = (c - h):(c + h - 1);
+        idx = (c-h):(c+h-1);
     else
-        idx = (c - h):(c + h);
+        idx = (c-h):(c+h);
     end
 
     Xf_crop = Xf(:, idx);
     X_crop = ifft(ifftshift(Xf_crop, 2), [], 2);
 end
 
-function roi = extract_valid_image(img_abs, meta, valid_size)
-    roi0 = extract_roi(img_abs, meta);
-    roi = crop_center(roi0, valid_size);
-end
+% 能量对齐并返回对齐拼接后的RC,要考虑1.不同混合率,2.不同混合方向
+function [RC, info] = energy_crop(RC_up, RC_down, mode_mask_1200, buffer)
+% ENERGY_CROP
+% 根据 mode_mask_1200 自动判断 0/1 区域和边界，
+% 将 mask==1 对应的数据 RC_up 能量对齐到 mask==0 对应的数据 RC_down，
+% 最后按 mask 拼接输出 RC。
+%
+% 输入:
+%   RC_up          : mask==1 对应的数据, size = [Nr, Na]
+%   RC_down         : mask==0 对应的数据, size = [Nr, Na]
+%   mode_mask_1200  : 1 x Na 或 Na x 1, 只包含 0 和 1
+%   buffer          : 边界两侧用于估计能量的宽度
+%
+% 输出:
+%   RC              : 拼接后的数据
+%   info            : 调试信息，包括边界、方向、能量、缩放系数等
 
-function roi = extract_roi(img, meta)
-    rngIdx = 1:size(img, 1);
-    azIdx  = 1:size(img, 2);
+    % ---------- 基础检查 ----------
+    mode_mask = mode_mask_1200(:).';   % 强制变成行向量
 
-    if isfield(meta, 'nrn') && isfield(meta, 'R_total')
-        r0 = floor(meta.nrn / 2 - meta.R_total / 2) + 1;
-        r1 = r0 + meta.R_total - 1;
-        rngIdx = max(1, r0) : min(size(img, 1), r1);
+    [Nr1, Na1] = size(RC_up);
+    [Nr0, Na0] = size(RC_down);
+
+    if Nr1 ~= Nr0 || Na1 ~= Na0
+        error("RC_one 和 RC_zero 尺寸不一致: RC_one=[%d,%d], RC_zero=[%d,%d]", ...
+            Nr1, Na1, Nr0, Na0);
     end
 
-    if isfield(meta, 'nan') && isfield(meta, 'A_num')
-        a0 = floor(meta.nan / 2 - meta.A_num / 2) + 1;
-        a1 = a0 + meta.A_num - 1;
-        azIdx = max(1, a0) : min(size(img, 2), a1);
+    Na = Na1;
+
+    if numel(mode_mask) ~= Na
+        error("mode_mask_1200 长度必须等于 RC 的列数。mask长度=%d, RC列数=%d", ...
+            numel(mode_mask), Na);
     end
 
-    roi = img(rngIdx, azIdx);
+    unique_vals = unique(mode_mask);
+    if ~all(ismember(unique_vals, [0, 1]))
+        error("mode_mask_1200 只能包含 0 和 1。");
+    end
+
+    if nargin < 4 || isempty(buffer)
+        buffer = 50;
+    end
+
+    % ---------- 找边界 ----------
+    % diff ~= 0 的地方就是 0/1 发生跳变的位置
+    change_idx = find(diff(mode_mask) ~= 0);
+
+    if isempty(change_idx)
+        error("mode_mask_1200 中没有检测到 0/1 边界。");
+    end
+
+    if numel(change_idx) > 1
+        warning("检测到多个 0/1 边界，将使用第一个边界。change_idx = %s", ...
+            mat2str(change_idx));
+    end
+
+    K_boundary = change_idx(1);
+    left_val  = mode_mask(K_boundary);
+    right_val = mode_mask(K_boundary + 1);
+
+    % 例如:
+    % 如果 left_val=1, right_val=0，说明左边是 1，右边是 0
+    % 如果 left_val=0, right_val=1，说明左边是 0，右边是 1
+
+    % ---------- 边界附近窗口 ----------
+    idx_left_edge  = max(1, K_boundary - buffer + 1) : K_boundary;
+    idx_right_edge = (K_boundary + 1) : min(Na, K_boundary + buffer);
+
+    if isempty(idx_left_edge) || isempty(idx_right_edge)
+        error("边界附近窗口为空，请检查 K_boundary=%d, buffer=%d, Na=%d", ...
+            K_boundary, buffer, Na);
+    end
+
+    % ---------- 根据边界左右的 mask 值，分别取 1 区域和 0 区域边界能量 ----------
+    if left_val == 1 && right_val == 0
+        % 左边是 1，右边是 0
+        idx_one_edge  = idx_left_edge;
+        idx_zero_edge = idx_right_edge;
+
+        direction = "one_left_zero_right";
+
+    elseif left_val == 0 && right_val == 1
+        % 左边是 0，右边是 1
+        idx_zero_edge = idx_left_edge;
+        idx_one_edge  = idx_right_edge;
+
+        direction = "zero_left_one_right";
+
+    else
+        error("边界判断异常。left_val=%d, right_val=%d", left_val, right_val);
+    end
+
+    % ---------- 计算边界附近能量 ----------
+    power_one_edge  = mean(abs(RC_up(:,  idx_one_edge)).^2,  'all');
+    power_zero_edge = mean(abs(RC_down(:, idx_zero_edge)).^2, 'all');
+
+    eps_power = 1e-12;
+
+    if power_one_edge < eps_power
+        warning("mask==1 边界能量过小，scale_factor 设置为 1。");
+        scale_factor = 1;
+    else
+        % 目标：把 1 的能量对齐到 0
+        scale_factor = sqrt((power_zero_edge + eps_power) / (power_one_edge + eps_power));
+    end
+
+    RC_one_aligned = RC_up * scale_factor;
+
+    % ---------- 按 mask 拼接 ----------
+    RC = zeros(size(RC_up), 'like', RC_up);
+
+    idx_one_all  = mode_mask == 1;
+    idx_zero_all = mode_mask == 0;
+
+    RC(:, idx_one_all)  = RC_one_aligned(:, idx_one_all);
+    RC(:, idx_zero_all) = RC_down(:, idx_zero_all);
+
+    % ---------- 输出调试信息 ----------
+    info = struct();
+    info.K_boundary = K_boundary;
+    info.left_val = left_val;
+    info.right_val = right_val;
+    info.direction = direction;
+    info.idx_one_edge = idx_one_edge;
+    info.idx_zero_edge = idx_zero_edge;
+    info.power_one_edge = power_one_edge;
+    info.power_zero_edge = power_zero_edge;
+    info.scale_factor = scale_factor;
+    info.num_one = sum(idx_one_all);
+    info.num_zero = sum(idx_zero_all);
 end
 
+% 从600的图片中裁剪512的区域
 function patch = crop_center(img, patch_size)
     [h, w] = size(img);
     assert(patch_size <= h && patch_size <= w, 'crop_center: patch_size 超出图像范围');
@@ -585,64 +562,6 @@ function patch = crop_center(img, patch_size)
     patch = img(r0:r0 + patch_size - 1, c0:c0 + patch_size - 1);
 end
 
-function [img_db, img_l] = normalize_roi_pair(roi_mag, mode_key, norm_ctx)
-    [vmax_db, vmin_db, vmax_l, vmin_l] = pick_norm_pair(norm_ctx, mode_key);
-
-    img_db = normalize_one(roi_mag, vmax_db, vmin_db, "db");
-    img_l  = normalize_one(roi_mag, vmax_l,  vmin_l,  "linear");
-end
-
-function [vmax_db, vmin_db, vmax_l, vmin_l] = pick_norm_pair(norm_ctx, mode_key)
-    vmax_db = []; vmin_db = []; vmax_l = []; vmin_l = [];
-
-    switch string(mode_key)
-        case "gt"
-            [vmax_db, vmin_db] = read_pair(norm_ctx, 'V_MAX_GT', 'V_MIN_GT');
-            [vmax_l,  vmin_l]  = read_pair(norm_ctx, 'V_MAX_GT_L', 'V_MIN_GT_L');
-
-        case "low"
-            [vmax_db, vmin_db] = read_pair(norm_ctx, 'V_MAX_60', 'V_MIN_60');
-            [vmax_l,  vmin_l]  = read_pair(norm_ctx, 'V_MAX_60_L', 'V_MIN_60_L');
-
-        case {"high", "mixed"}
-            if isfield(norm_ctx, 'V_MAX_RT') && isfield(norm_ctx, 'V_MIN_RT')
-                [vmax_db, vmin_db] = read_pair(norm_ctx, 'V_MAX_RT', 'V_MIN_RT');
-                [vmax_l,  vmin_l]  = read_pair(norm_ctx, 'V_MAX_RT_L', 'V_MIN_RT_L');
-            elseif isfield(norm_ctx, 'V_MAX_180') && isfield(norm_ctx, 'V_MIN_180')
-                [vmax_db, vmin_db] = read_pair(norm_ctx, 'V_MAX_180', 'V_MIN_180');
-                [vmax_l,  vmin_l]  = read_pair(norm_ctx, 'V_MAX_180_L', 'V_MIN_180_L');
-            else
-                [vmax_db, vmin_db] = read_pair(norm_ctx, 'V_MAX_60', 'V_MIN_60');
-                [vmax_l,  vmin_l]  = read_pair(norm_ctx, 'V_MAX_60_L', 'V_MIN_60_L');
-            end
-    end
-end
-
-function [vmax, vmin] = read_pair(s, name_max, name_min)
-    if isfield(s, name_max) && isfield(s, name_min)
-        vmax = s.(name_max);
-        vmin = s.(name_min);
-    else
-        vmax = [];
-        vmin = [];
-    end
-end
-
-function out = normalize_one(img, vmax, vmin, mode_kind)
-    if ~isempty(vmax) && ~isempty(vmin)
-        if mode_kind == "db" && exist('sar_normalize_modality', 'file')
-            out = sar_normalize_modality(img, vmax, vmin);
-        elseif mode_kind == "linear" && exist('minmaxnormalize_image', 'file')
-            out = minmaxnormalize_image(img, vmax, vmin);
-        else
-            out = (img - vmin) ./ (vmax - vmin + eps);
-        end
-    else
-        out = img ./ (max(img(:)) + eps);
-    end
-
-    out = max(0, min(1, out));
-end
 
 function out = to_uint8_image(x)
     x = max(0, min(1, x));
