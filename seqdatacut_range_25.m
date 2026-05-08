@@ -9,7 +9,7 @@ clear; clc; close all;
 %  3) 序列级生成 master 随机相位阈值场（无高斯噪声）
 %  4) 每帧取 1200x1200 patch，GT / low / high / mixed 统一通过成像接口
 %  5) 输出 600x600，再裁成 512x512，堆成 25 帧序列
-%  6) HDF5(.mat) 保存 DB / Linear 两套
+%  6) HDF5(.mat) 仅保存 Linear 一套
 %% =========================================================
 
 %% ==================== 配置区 ====================
@@ -35,7 +35,7 @@ As            = 0.6;     % RT 阈值系数
 EDGE_BUFFER   = 50;      % mixed 能量对齐 buffer
 
 % 数据集命名
-BASE_TAG = "Sequence_Dataset_RangeMix_q3_rt_only";
+BASE_TAG = "Sequence_Dataset_RangeMix_q" + string(q) + "_rt_only";
 
 rng(42);
 
@@ -51,13 +51,9 @@ BASE_DIR = BASE_TAG;
 if ~exist(BASE_DIR, 'dir'), mkdir(BASE_DIR); end
 disp(BASE_DIR);
 
-TRAIN_DB_DIR = fullfile(BASE_DIR, 'DB', 'traindata');
-TEST_DB_DIR  = fullfile(BASE_DIR, 'DB', 'testdata');
 TRAIN_L_DIR  = fullfile(BASE_DIR, 'Linear', 'traindata');
 TEST_L_DIR   = fullfile(BASE_DIR, 'Linear', 'testdata');
 
-if ~exist(TRAIN_DB_DIR, 'dir'), mkdir(TRAIN_DB_DIR); end
-if ~exist(TEST_DB_DIR,  'dir'), mkdir(TEST_DB_DIR);  end
 if ~exist(TRAIN_L_DIR,  'dir'), mkdir(TRAIN_L_DIR);  end
 if ~exist(TEST_L_DIR,   'dir'), mkdir(TEST_L_DIR);   end
 
@@ -139,9 +135,7 @@ for d = 1:length(DIR_LIST)
                 [U_master_seq, sigma_seq, A_rt] = build_master_threshold_seq(seq60_input, q, As);
 
                 % ========== 序列容器 ==========
-                seq_GT      = zeros(PATCH_SIZE, PATCH_SIZE, N_SEQ, 'single');
                 seq_GT_L    = zeros(PATCH_SIZE, PATCH_SIZE, N_SEQ, 'single');
-                seq_input   = zeros(PATCH_SIZE, PATCH_SIZE, N_SEQ, 'single');
                 seq_input_L = zeros(PATCH_SIZE, PATCH_SIZE, N_SEQ, 'single');
 
                 frame_mode_id     = zeros(1, N_SEQ, 'uint8');
@@ -161,12 +155,9 @@ for d = 1:length(DIR_LIST)
                     RCMC_gt = RCMC(RC_gt, S60.lambda, S60.fnrn, S60.fnan, S60.R0, S60.C, S60.v);
                     IMG_gt  = SAR_Imaging(RCMC_gt, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
                     roi_gt = abs(IMG_gt(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
-                    img_gt_db_600  = single(sar_normalize_modality(roi_gt, V_MAX_GT, V_MIN_GT));
                     img_gt_l_600 = single(minmaxnormalize_image(roi_gt, V_MAX_GT_L, V_MIN_GT_L));
-                    subplot(121);imagesc(img_gt_db_600);axis image;colormap gray;
-                    subplot(122);imagesc(img_gt_l_600);axis image;colormap gray;
-                    seq_GT(:,:,k)      = crop_center(img_gt_db_600, PATCH_SIZE);
                     seq_GT_L(:,:,k)    = crop_center(img_gt_l_600,  PATCH_SIZE);
+                    imagesc(img_gt_l_600);axis image;colormap gray;
 
                     % ---------- input 成像 ----------
                      switch string(frame_mode)
@@ -177,13 +168,9 @@ for d = 1:length(DIR_LIST)
                             RCMC_low = RCMC(RC_low, S60.lambda, S60.fnrn, S60.fnan, S60.R0, S60.C, S60.v);
                             IMG_low  = SAR_Imaging(RCMC_low, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
                             roi_low = abs(IMG_low(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
-                            norm_gt_low = single(sar_normalize_modality(roi_low, V_MAX_60, V_MIN_60));
                             norm_L_low = single(minmaxnormalize_image(roi_low, V_MAX_60_L, V_MIN_60_L));
-                            subplot(121);imagesc(norm_gt_low);axis image;colormap gray;
-                            subplot(122);imagesc(norm_L_low);axis image;colormap gray;
-                            seq_input(:,:,k)   = crop_center(norm_gt_low, PATCH_SIZE);
                             seq_input_L(:,:,k) = crop_center(norm_L_low,  PATCH_SIZE);
-
+                            imagesc(norm_L_low);axis image;colormap gray;
                         case "high"
                             % 上采样
                             signal60_patch_high = range_upsample_fft(signal60_input_patch, q);
@@ -206,15 +193,12 @@ for d = 1:length(DIR_LIST)
                             RCMC_crop = RCMC(RC_crop, S60.lambda, S60.fnrn, S60.fnan, S60.R0, S60.C, S60.v);
                             IMG_high  = SAR_Imaging(RCMC_crop, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
                             roi_crop = abs(IMG_high(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
-                            norm_gt_high   = single(sar_normalize_modality(roi_crop, V_MAX_GT, V_MIN_GT));
                             norm_L_high = single(minmaxnormalize_image(roi_crop, V_MAX_GT_L, V_MIN_GT_L));
                             % 距离向上采样后再进行 1bit 阈值量化，虽然仍是 1bit 信号，但由于带限插值与相干成像增益，
                             % 重建图像的线性幅度分布可能更接近 60MHz GT，而不再与 180MHz 直降采样链路一致。
                             % roi_crop = roi_crop / prctile(roi_crop(:), 99);
-                            subplot(121);imagesc(norm_gt_high);axis image;colormap gray;
-                            subplot(122);imagesc(norm_L_high);axis image;colormap gray;
-                            seq_input(:,:,k)   = crop_center(norm_gt_high, PATCH_SIZE);
                             seq_input_L(:,:,k) = crop_center(norm_L_high,  PATCH_SIZE);
+                            imagesc(norm_L_high);axis image;colormap gray;
                 
                         case "mixed"
                             % 上采样
@@ -248,11 +232,8 @@ for d = 1:length(DIR_LIST)
                             RCMC_mix = RCMC(RC_mix, S60.lambda, S60.fnrn, S60.fnan, S60.R0, S60.C, S60.v);
                             IMG_mix  = SAR_Imaging(RCMC_mix, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
                             roi_mix = abs(IMG_mix(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
-                            norm_gt_mix   = single(sar_normalize_modality(roi_mix, V_MAX_60, V_MIN_60));
                             norm_L_mix = single(minmaxnormalize_image(roi_mix, V_MAX_60_L, V_MIN_60_L));
-                            subplot(121);imagesc(norm_gt_mix);axis image;colormap gray;
-                            subplot(122);imagesc(norm_L_mix);axis image;colormap gray;
-                            seq_input(:,:,k)   = crop_center(norm_gt_mix, PATCH_SIZE);
+                            imagesc(norm_L_mix);axis image;colormap gray;
                             seq_input_L(:,:,k) = crop_center(norm_L_mix,  PATCH_SIZE);
                 
                         otherwise
@@ -265,28 +246,19 @@ for d = 1:length(DIR_LIST)
 
                 % ========== 命名 ==========
                 if split_id == 1
-                    save_name_db = sprintf('%s_DB_seq_%06d.mat', core_name, global_train_idx);
-                    save_path_db = fullfile(TRAIN_DB_DIR, save_name_db);
-
                     save_name_l = sprintf('%s_L_seq_%06d.mat', core_name, global_train_idx);
                     save_path_l = fullfile(TRAIN_L_DIR, save_name_l);
                 else
-                    save_name_db = sprintf('%s_DB_seq_%06d.mat', core_name, global_test_idx);
-                    save_path_db = fullfile(TEST_DB_DIR, save_name_db);
-
                     save_name_l = sprintf('%s_L_seq_%06d.mat', core_name, global_test_idx);
                     save_path_l = fullfile(TEST_L_DIR, save_name_l);
                 end
 
                 % ========== 转 uint8 保存 ==========
-                seq_GT_u8      = to_uint8_image(seq_GT);
                 seq_GT_L_u8    = to_uint8_image(seq_GT_L);
-                seq_input_u8   = to_uint8_image(seq_input);
                 seq_input_L_u8 = to_uint8_image(seq_input_L);
 
                 save_sequence_hdf5( ...
-                    save_path_db, save_path_l, ...
-                    seq_GT_u8, seq_input_u8, ...
+                    save_path_l, ...
                     seq_GT_L_u8, seq_input_L_u8, ...
                     frame_mode_id, mode_mask_512_all, sigma_seq, A_rt);
 
@@ -605,47 +577,12 @@ function id = encode_frame_mode(frame_mode)
 end
 
 function save_sequence_hdf5( ...
-    save_path_db, save_path_l, ...
-    seq_GT_u8, seq_input_u8, ...
+    save_path_l, ...
     seq_GT_L_u8, seq_input_L_u8, ...
     frame_mode_id, mode_mask_512_all, sigma_seq, A_rt)
 
-    chunk_sz = [128, 128, size(seq_GT_u8, 3)];
+    chunk_sz = [128, 128, size(seq_GT_L_u8, 3)];
     max_retries = 3;
-
-    success_db = false;
-    for retry_idx = 1:max_retries
-        try
-            if exist(save_path_db, 'file'), delete(save_path_db); end
-
-            h5create(save_path_db, '/seq_GT',    size(seq_GT_u8),    ...
-                'Datatype', 'uint8', 'ChunkSize', chunk_sz, 'Deflate', 5);
-            h5create(save_path_db, '/seq_input', size(seq_input_u8), ...
-                'Datatype', 'uint8', 'ChunkSize', chunk_sz, 'Deflate', 5);
-
-            h5create(save_path_db, '/frame_mode_id', size(frame_mode_id), 'Datatype', 'uint8');
-            h5create(save_path_db, '/mode_mask_512_all', size(mode_mask_512_all), 'Datatype', 'uint8');
-            h5create(save_path_db, '/sigma_seq', 1, 'Datatype', 'single');
-            h5create(save_path_db, '/A_rt',      1, 'Datatype', 'single');
-
-            h5write(save_path_db, '/seq_GT',    seq_GT_u8);
-            h5write(save_path_db, '/seq_input', seq_input_u8);
-            h5write(save_path_db, '/frame_mode_id', frame_mode_id);
-            h5write(save_path_db, '/mode_mask_512_all', mode_mask_512_all);
-            h5write(save_path_db, '/sigma_seq', single(sigma_seq));
-            h5write(save_path_db, '/A_rt',      single(A_rt));
-
-            success_db = true;
-            break;
-        catch ME
-            fprintf('  ⚠️ DB 写入失败 (第 %d 次): %s\n', retry_idx, ME.message);
-            pause(2);
-        end
-    end
-
-    if ~success_db
-        error('DB 文件写入失败: %s', save_path_db);
-    end
 
     success_l = false;
     for retry_idx = 1:max_retries
