@@ -17,7 +17,7 @@ clear; clc; close all;
 %% ==================== 配置 ====================
 cfg.base_dir = "G:\MATLAB-G\SAR Full PSF\Sequence_Dataset_AzimuthMix_q3_rt_only";
 cfg.split    = "all";      % "all" / "traindata" / "testdata"
-cfg.seq_index = [];        % 留空表示随机抽取；也可手动填第几个文件
+cfg.seq_index = [2115];        % 留空表示随机抽取；也可手动填第几个文件
 cfg.show_figure = true;    % 是否显示统计图
 cfg.tol_rel = 0.05;        % 相对容差，越小越严格
 cfg.step = 128;            % 生成脚本里的滑动步长

@@ -1,8 +1,9 @@
 clear; clc; close all;
 
 %% =========================================================
-%  主脚本：生成距离向 mixed 采样率序列数据集（去高斯噪声净化版）
-%
+%  附属脚本：生成距离向 mixed 采样率序列数据集（去高斯噪声净化版）
+%  比如全2，4，6采样率数据。目的是为了做对比测试
+
 %  核心逻辑：
 %  1) 全局 512 有效轴定义 H/L/H/L/H = 640/896/512/896/640
 %  2) 每条序列先切 1200x4272 的 60MHz 大块
@@ -30,21 +31,20 @@ LOGIC_LEN_512  = PATCH_SIZE + (N_SEQ - 1) * STEP;   % 3584
 INPUT_LEN_1200 = SIG_W      + (N_SEQ - 1) * STEP;   % 4272
 
 % RT / mixed 参数
-q             = 3;       % 方位向上采样倍率
+q             = 2;       % 距离向上采样倍率
 As            = 0.6;     % RT 阈值系数
 EDGE_BUFFER   = 50;      % mixed 能量对齐 buffer
 
 % 数据集命名
-BASE_TAG = "Sequence_Dataset_RangeMix_q" + string(q) + "_rt_only";
+BASE_TAG = "Sequence_Dataset_RangeFull_q" + string(q) + "_rt_only";
 
 rng(42);
 
 %% ==================== 参数加载 ====================
 S60 = load("FS60_params.mat");
 
-% 高低采样率mask
-% H(640) - L(896) - H(512) - L(896) - H(640)
-global_mode_mask_512 = build_global_mode_mask_512(LOGIC_LEN_512);
+% 全高mask
+global_mode_mask_512 = ones(1, LOGIC_LEN_512);
 
 %% ==================== 输出目录 ====================
 BASE_DIR = BASE_TAG;
@@ -157,88 +157,37 @@ for d = 1:length(DIR_LIST)
                     roi_gt = abs(IMG_gt(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
                     img_gt_l_600 = single(minmaxnormalize_image(roi_gt, V_MAX_GT_L, V_MIN_GT_L));
                     seq_GT_L(:,:,k)    = crop_center(img_gt_l_600,  PATCH_SIZE);
-                    imagesc(img_gt_l_600);axis image;colormap gray;
+                    % imagesc(img_gt_l_600);axis image;colormap gray;
 
                     % ---------- input 成像 ----------
-                     switch string(frame_mode)
-                        case "low"
-                            % 全低采样率
-                            channel_1bit_low = quantize_1bit_with_U(signal60_input_patch, U_master_patch);
-                            RC_low = Range_Compress(channel_1bit_low, S60.fc, S60.tnrn, S60.gama, S60.R0, S60.C, S60.Fs, S60.Tp);
-                            RCMC_low = RCMC(RC_low, S60.lambda, S60.fnrn, S60.fnan, S60.R0, S60.C, S60.v);
-                            IMG_low  = SAR_Imaging(RCMC_low, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
-                            roi_low = abs(IMG_low(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
-                            norm_L_low = single(minmaxnormalize_image(roi_low, V_MAX_60_L, V_MIN_60_L));
-                            seq_input_L(:,:,k) = crop_center(norm_L_low,  PATCH_SIZE);
-                            imagesc(norm_L_low);axis image;colormap gray;
-                        case "high"
-                            % 上采样
-                            signal60_patch_high = range_upsample_fft(signal60_input_patch, q);
-                            % ==================================================================================================
-                            % 构造上采样后对应的RD参数 
-                            nrn_up = size(signal60_patch_high, 1);
-                            Fs_up  = q * S60.Fs;
-                            Tnrn_up   = 1 / Fs_up;
-                            Tstart_up = 2 * S60.R0 / S60.C - nrn_up / 2 / Fs_up;
-                            Tend_up   = 2 * S60.R0 / S60.C + (nrn_up / 2 - 1) / Fs_up;
-                            tnrn_up   = (Tstart_up : Tnrn_up : Tend_up).';
-                            % ==================================================================================================
-                            % RT阈值1bit量化
-                            channel_1bit_high = quantize_1bit_with_U(signal60_patch_high, U_master_patch);
-                            % RC
-                            RC_high = Range_Compress(channel_1bit_high, S60.fc, tnrn_up, S60.gama, S60.R0, S60.C, Fs_up, S60.Tp);
-                            % 下采样
-                            RC_crop = crop_range_doppler_to_width(RC_high, S60.nrn);
-                            % 低采样率参数下继续成像
-                            RCMC_crop = RCMC(RC_crop, S60.lambda, S60.fnrn, S60.fnan, S60.R0, S60.C, S60.v);
-                            IMG_high  = SAR_Imaging(RCMC_crop, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
-                            roi_crop = abs(IMG_high(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
-                            norm_L_high = single(minmaxnormalize_image(roi_crop, V_MAX_GT_L, V_MIN_GT_L));
-                            % 距离向上采样后再进行 1bit 阈值量化，虽然仍是 1bit 信号，但由于带限插值与相干成像增益，
-                            % 重建图像的线性幅度分布可能更接近 60MHz GT，而不再与 180MHz 直降采样链路一致。
-                            % roi_crop = roi_crop / prctile(roi_crop(:), 99);
-                            seq_input_L(:,:,k) = crop_center(norm_L_high,  PATCH_SIZE);
-                            imagesc(norm_L_high);axis image;colormap gray;
-                
-                        case "mixed"
-                            % 上采样
-                            signal60_patch_high = range_upsample_fft(signal60_input_patch, q);
-                            % ==================================================================================================
-                            % 构造上采样后对应的RD参数 
-                            nrn_up = size(signal60_patch_high, 1);
-                            Fs_up  = q * S60.Fs;
-                            Tnrn_up   = 1 / Fs_up;
-                            Tstart_up = 2 * S60.R0 / S60.C - nrn_up / 2 / Fs_up;
-                            Tend_up   = 2 * S60.R0 / S60.C + (nrn_up / 2 - 1) / Fs_up;
-                            tnrn_up   = (Tstart_up : Tnrn_up : Tend_up).';
-                            % ==================================================================================================
-
-                            % RT阈值1bit量化
-                            channel_1bit_high = quantize_1bit_with_U(signal60_patch_high, U_master_patch);
-                            % RC
-                            RC_high = Range_Compress(channel_1bit_high, S60.fc, tnrn_up, S60.gama, S60.R0, S60.C, Fs_up, S60.Tp);
-                            % 下采样,得上采样RC
-                            RC_up = crop_range_doppler_to_width(RC_high, S60.nan);
-                            
-                            % 原数据RC
-                            channel_rt_1bit_60 = quantize_1bit_with_U(signal60_input_patch, U_master_patch);
-                            RC_down   = Range_Compress(channel_rt_1bit_60, S60.fc, S60.tnrn, S60.gama, S60.R0, S60.C, S60.Fs, S60.Tp);
-                            
-                            % 拼接q3和q1的RC
-                            % 能量对齐
-                            [RC_mix, info] = energy_crop(RC_up, RC_down, mode_mask_1200, EDGE_BUFFER);
-
-                            % 低采样率参数下继续成像
-                            RCMC_mix = RCMC(RC_mix, S60.lambda, S60.fnrn, S60.fnan, S60.R0, S60.C, S60.v);
-                            IMG_mix  = SAR_Imaging(RCMC_mix, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
-                            roi_mix = abs(IMG_mix(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
-                            norm_L_mix = single(minmaxnormalize_image(roi_mix, V_MAX_60_L, V_MIN_60_L));
-                            imagesc(norm_L_mix);axis image;colormap gray;
-                            seq_input_L(:,:,k) = crop_center(norm_L_mix,  PATCH_SIZE);
-                
-                        otherwise
-                            error('未知 frame_mode: %s', string(frame_mode));
-                    end
+                    % 上采样
+                    signal60_patch_high = range_upsample_fft(signal60_input_patch, q);
+                    % ==================================================================================================
+                    % 构造上采样后对应的RD参数 
+                    nrn_up = size(signal60_patch_high, 1);
+                    Fs_up  = q * S60.Fs;
+                    Tnrn_up   = 1 / Fs_up;
+                    Tstart_up = 2 * S60.R0 / S60.C - nrn_up / 2 / Fs_up;
+                    Tend_up   = 2 * S60.R0 / S60.C + (nrn_up / 2 - 1) / Fs_up;
+                    tnrn_up   = (Tstart_up : Tnrn_up : Tend_up).';
+                    % ==================================================================================================
+                    % RT阈值1bit量化
+                    channel_1bit_high = quantize_1bit_with_U(signal60_patch_high, U_master_patch);
+                    % RC
+                    RC_high = Range_Compress(channel_1bit_high, S60.fc, tnrn_up, S60.gama, S60.R0, S60.C, Fs_up, S60.Tp);
+                    % 下采样
+                    RC_crop = crop_range_doppler_to_width(RC_high, S60.nrn);
+                    % 低采样率参数下继续成像
+                    RCMC_crop = RCMC(RC_crop, S60.lambda, S60.fnrn, S60.fnan, S60.R0, S60.C, S60.v);
+                    IMG_high  = SAR_Imaging(RCMC_crop, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
+                    roi_crop = abs(IMG_high(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
+                    norm_L_high = single(minmaxnormalize_image(roi_crop, V_MAX_GT_L, V_MIN_GT_L));
+                    % 距离向上采样后再进行 1bit 阈值量化，虽然仍是 1bit 信号，但由于带限插值与相干成像增益，
+                    % 重建图像的线性幅度分布可能更接近 60MHz GT，而不再与 180MHz 直降采样链路一致。
+                    % roi_crop = roi_crop / prctile(roi_crop(:), 99);
+                    imagesc(norm_L_high);axis image;colormap gray;
+                    seq_input_L(:,:,k) = crop_center(norm_L_high,  PATCH_SIZE);
+                    
 
                     frame_mode_id(k)       = encode_frame_mode(frame_mode);
                     mode_mask_512_all(k,:) = uint8(mode_mask_512);
