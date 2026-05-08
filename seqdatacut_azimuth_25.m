@@ -199,8 +199,8 @@ for d = 1:length(DIR_LIST)
                             roi_crop = abs(IMG_high(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
                             norm_gt_high   = single(sar_normalize_modality(roi_crop, V_MAX_180, V_MIN_180));
                             norm_L_high = single(minmaxnormalize_image(roi_crop, V_MAX_180_L, V_MIN_180_L));
-                            % subplot(121);imagesc(norm_gt_high);axis image;colormap gray;
-                            % subplot(122);imagesc(norm_L_high);axis image;colormap gray;
+                            subplot(121);imagesc(norm_gt_high);axis image;colormap gray;
+                            subplot(122);imagesc(norm_L_high);axis image;colormap gray;
                             seq_input(:,:,k)   = crop_center(norm_gt_high, PATCH_SIZE);
                             seq_input_L(:,:,k) = crop_center(norm_L_high,  PATCH_SIZE);
                 
@@ -512,19 +512,20 @@ function [RC, info] = energy_crop(RC_up, RC_down, mode_mask_1200, buffer)
     end
 
     % ---------- 计算边界附近能量 ----------
-    power_one_edge  = mean(abs(RC_up(:,  idx_one_edge)).^2,  'all');
-    power_zero_edge = mean(abs(RC_down(:, idx_zero_edge)).^2, 'all');
-
-    eps_power = 1e-12;
-
-    if power_one_edge < eps_power
-        warning("mask==1 边界能量过小，scale_factor 设置为 1。");
-        scale_factor = 1;
-    else
-        % 目标：把 1 的能量对齐到 0
-        scale_factor = sqrt((power_zero_edge + eps_power) / (power_one_edge + eps_power));
-    end
-
+    % power_one_edge  = mean(abs(RC_up(:,  idx_one_edge)).^2,  'all');
+    % power_zero_edge = mean(abs(RC_down(:, idx_zero_edge)).^2, 'all');
+    % 
+    % eps_power = 1e-12;
+    % 
+    % if power_one_edge < eps_power
+    %     warning("mask==1 边界能量过小，scale_factor 设置为 1。");
+    %     scale_factor = 1;
+    % else
+    %     % 目标：把 1 的能量对齐到 0
+    %     scale_factor = sqrt((power_zero_edge + eps_power) / (power_one_edge + eps_power));
+    % end
+    
+    scale_factor = 0.34;
     RC_one_aligned = RC_up * scale_factor;
 
     % ---------- 按 mask 拼接 ----------
