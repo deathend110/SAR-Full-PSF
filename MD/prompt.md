@@ -1,3 +1,1 @@
-这样，我需要做一个实验，你在t1.m中实现：
-从seqdatacut_azimuth_25.m中截取出mix帧的完整生成链路
-然后计算mix帧和60MhzGT图的psnr和ssim对比
+你对

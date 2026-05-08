@@ -35,7 +35,7 @@ As            = 0.6;     % RT 阈值系数
 EDGE_BUFFER   = 50;      % mixed 能量对齐 buffer
 
 % 数据集命名
-BASE_TAG = "Sequence_Dataset_AzimuthMix_q3_rt_only";
+BASE_TAG = "Sequence_Dataset_RangeMix_q3_rt_only";
 
 rng(42);
 
