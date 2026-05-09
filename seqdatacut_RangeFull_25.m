@@ -265,7 +265,7 @@ function [U_master_seq, sigma_seq, A_rt] = build_master_threshold_seq(seq60_inpu
     sigma_seq = sqrt(2 / pi) * mean(abs(seq_up(:)));
     A_rt = As * sigma_seq;
 
-    phi_seq = 2 * pi * rand(1, size(seq_up, 2));     % 序列级唯一随机相位
+    phi_seq = 2 * pi * rand(size(seq_up, 1), 1);     % 序列级唯一随机相位
     U_master_seq = A_rt * exp(1i * phi_seq);         % [1 x (4272)]
 end
 
@@ -279,7 +279,7 @@ function [signal60_clean_patch, signal60_input_patch, U_master_patch] = ...
     signal60_clean_patch = seq60_clean(:, input_s:input_e);
     signal60_input_patch = seq60_input(:, input_s:input_e);
 
-    U_master_patch = U_master_seq(input_s:input_e);   % [1 x 1200]
+    U_master_patch = U_master_seq;   % [1 x 1200]
 end
 
 % 生成一patch的信号对应的掩码（1200，1200）

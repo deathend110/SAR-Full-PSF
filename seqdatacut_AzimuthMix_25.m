@@ -162,7 +162,7 @@ for d = 1:length(DIR_LIST)
                      switch string(frame_mode)
                         case "low"
                             % 全低采样率
-                            channel_1bit_low = quantize_1bit_with_U(signal60_input_patch, U_master_patch(:, 1:3:end));
+                            channel_1bit_low = quantize_1bit_with_U(signal60_input_patch, U_master_patch(:, 1:q:end));
                             RC_low = Range_Compress(channel_1bit_low, S60.fc, S60.tnrn, S60.gama, S60.R0, S60.C, S60.Fs, S60.Tp);
                             RCMC_low = RCMC(RC_low, S60.lambda, S60.fnrn, S60.fnan, S60.R0, S60.C, S60.v);
                             IMG_low  = SAR_Imaging(RCMC_low, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
@@ -197,7 +197,7 @@ for d = 1:length(DIR_LIST)
                             RC_up = crop_azimuth_doppler_to_width(RC_high, S60.nan);
                             
                             % 原数据RC
-                            channel_rt_1bit_60 = quantize_1bit_with_U(signal60_input_patch, U_master_patch(:, 1:3:end));
+                            channel_rt_1bit_60 = quantize_1bit_with_U(signal60_input_patch, U_master_patch(:, 1:q:end));
                             RC_down   = Range_Compress(channel_rt_1bit_60, S60.fc, S60.tnrn, S60.gama, S60.R0, S60.C, S60.Fs, S60.Tp);
                             
                             % 拼接q3和q1的RC

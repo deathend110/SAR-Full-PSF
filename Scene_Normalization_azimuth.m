@@ -28,10 +28,10 @@ for q = q_list
     
         % Linear
         V_MAX_GT_L = 0;
-        V_MAX_180_L = 0;
+        V_MAX_60_L = 0;
         V_MAX_Q_L = 0;
         V_MIN_GT_L = Inf;
-        V_MIN_180_L = Inf;
+        V_MIN_60_L = Inf;
         V_MIN_Q_L = Inf;
     
         length(filestructs)
@@ -69,10 +69,10 @@ for q = q_list
                 Img_GT_raw = SAR_Imaging(RCMC_GT, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
                 roi_GT = extract_roi(Img_GT_raw, S60);
         
-                roi_GT_show = normalize_image(roi_GT);
-                subplot(131);
-                imagesc(roi_GT_show);
-                colorbar;clim([0 1]);axis image;title("60Mhz-64bit");
+                % roi_GT_show = normalize_image(roi_GT);
+                % subplot(131);
+                % imagesc(roi_GT_show);
+                % colorbar;clim([0 1]);axis image;title("60Mhz-64bit");
         
     
                 % ---------- [链路 2] q倍数上采样1bit成像 ----------
@@ -91,13 +91,13 @@ for q = q_list
                 IMG_high  = SAR_Imaging(RCMC_crop, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
                 roi_q = extract_roi(IMG_high, S60);
     
-                roi_q_show = normalize_image(roi_q);
-                subplot(132);
-                imagesc(roi_q_show);
-                colorbar;clim([0 1]);axis image;title("q-upsample-1bit");
+                % roi_q_show = normalize_image(roi_q);
+                % subplot(132);
+                % imagesc(roi_q_show);
+                % colorbar;clim([0 1]);axis image;title("q-upsample-1bit");
                 
                 % ---------- [链路 3] 60Mhz-1bit成像 ----------
-                channel_1bit_60 = channel_1bit_high(:, 1:3:end);
+                channel_1bit_60 = channel_1bit_high(:, 1:q:end);
                 % RC
                 RC_60 = Range_Compress(channel_1bit_60, S60.fc, S60.tnrn, S60.gama, S60.R0, S60.C, S60.Fs, S60.Tp);
                 % 低采样率参数下继续成像
@@ -105,14 +105,14 @@ for q = q_list
                 IMG_60  = SAR_Imaging(RCMC_60, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
                 roi_60 = extract_roi(IMG_60, S60);
                 
-                roi_60_show = normalize_image(roi_60);
-                subplot(133);
-                imagesc(roi_60_show);
-                colorbar;clim([0 1]);axis image;title("q-upsample-1bit");
-    
-                ssim(roi_q_show, roi_GT_show)
-                ssim(roi_60_show, roi_GT_show)
-                ssim(roi_q_show, roi_60_show)
+                % roi_60_show = normalize_image(roi_60);
+                % subplot(133);
+                % imagesc(roi_60_show);
+                % colorbar;clim([0 1]);axis image;title("q-upsample-1bit");
+                % 
+                % ssim(roi_q_show, roi_GT_show)
+                % ssim(roi_60_show, roi_GT_show)
+                % ssim(roi_q_show, roi_60_show)
     
                 scene_GT  = [scene_GT; roi_GT(:)];
                 scene_q  = [scene_q; roi_q(:)];
@@ -124,11 +124,11 @@ for q = q_list
             if ~isempty(scene_GT)
                 V_MAX_GT_L  = max(prctile(scene_GT, 99.9), V_MAX_GT_L);
                 V_MAX_Q_L  = max(prctile(scene_q, 99.9), V_MAX_Q_L);
-                V_MAX_60_L  = max(prctile(scene_q, 99.9), V_MAX_60_L);
+                V_MAX_60_L  = max(prctile(scene_60, 99.9), V_MAX_60_L);
     
                 V_MIN_GT_L  = min(prctile(scene_GT, 0.1), V_MIN_GT_L);
                 V_MIN_Q_L  = min(prctile(scene_q, 0.1), V_MIN_Q_L);
-                V_MIN_60_L  = min(prctile(scene_q, 0.1), V_MIN_60_L);
+                V_MIN_60_L  = min(prctile(scene_60, 0.1), V_MIN_60_L);
                 
             else
                 disp(['  => 场景 [', folderName, '] 数据读取失败或文件不符合要求。']);

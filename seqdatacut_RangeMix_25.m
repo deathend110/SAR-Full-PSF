@@ -163,7 +163,7 @@ for d = 1:length(DIR_LIST)
                      switch string(frame_mode)
                         case "low"
                             % 全低采样率
-                            channel_1bit_low = quantize_1bit_with_U(signal60_input_patch, U_master_patch);
+                            channel_1bit_low = quantize_1bit_with_U(signal60_input_patch, U_master_patch(1:q:end, :));
                             RC_low = Range_Compress(channel_1bit_low, S60.fc, S60.tnrn, S60.gama, S60.R0, S60.C, S60.Fs, S60.Tp);
                             RCMC_low = RCMC(RC_low, S60.lambda, S60.fnrn, S60.fnan, S60.R0, S60.C, S60.v);
                             IMG_low  = SAR_Imaging(RCMC_low, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
@@ -193,7 +193,7 @@ for d = 1:length(DIR_LIST)
                             RCMC_crop = RCMC(RC_crop, S60.lambda, S60.fnrn, S60.fnan, S60.R0, S60.C, S60.v);
                             IMG_high  = SAR_Imaging(RCMC_crop, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
                             roi_crop = abs(IMG_high(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
-                            norm_L_high = single(minmaxnormalize_image(roi_crop, V_MAX_180_L, V_MIN_180_L));
+                            norm_L_high = single(minmaxnormalize_image(roi_crop, V_MAX_Q_L, V_MIN_Q_L));
                             imagesc(norm_L_high);axis image;colormap gray;colorbar;
                             ssim(norm_L_high, img_gt_l_600)
                             % 距离向上采样后再进行 1bit 阈值量化，虽然仍是 1bit 信号，但由于带限插值与相干成像增益，
@@ -223,7 +223,7 @@ for d = 1:length(DIR_LIST)
                             RC_up = crop_range_doppler_to_width(RC_high, S60.nan);
                             
                             % 原数据RC
-                            channel_rt_1bit_60 = quantize_1bit_with_U(signal60_input_patch, U_master_patch);
+                            channel_rt_1bit_60 = quantize_1bit_with_U(signal60_input_patch, U_master_patch(1:q:end, :));
                             RC_down   = Range_Compress(channel_rt_1bit_60, S60.fc, S60.tnrn, S60.gama, S60.R0, S60.C, S60.Fs, S60.Tp);
                             
                             % 拼接q3和q1的RC
@@ -235,7 +235,7 @@ for d = 1:length(DIR_LIST)
                             IMG_mix  = SAR_Imaging(RCMC_mix, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
                             roi_mix = abs(IMG_mix(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
                             norm_L_mix = single(minmaxnormalize_image(roi_mix, V_MAX_60_L, V_MIN_60_L));
-                            % imagesc(norm_L_mix);axis image;colormap gray;
+                            imagesc(norm_L_mix);axis image;colormap gray;
                             seq_input_L(:,:,k) = crop_center(norm_L_mix,  PATCH_SIZE);
                 
                         otherwise
@@ -310,7 +310,7 @@ function seq_block = extract_sequence_block_60mhz(channel_60, block_start, sig_h
     seq_block = channel_60(1:row_end, block_start:col_end);
 end
 
-% 一次生成全局RT阈值（方位向要用，但是距离向不用，因为RT的阈值波动是以列为单位的，距离向列数不变，不影响
+% 一次生成全局RT阈值
 function [U_master_seq, sigma_seq, A_rt] = build_master_threshold_seq(seq60_input, q, As)
     seq_up = range_upsample_fft(seq60_input, q);   % [1200*3 x (4272)]
     
@@ -318,7 +318,7 @@ function [U_master_seq, sigma_seq, A_rt] = build_master_threshold_seq(seq60_inpu
     sigma_seq = sqrt(2 / pi) * mean(abs(seq_up(:)));
     A_rt = As * sigma_seq;
 
-    phi_seq = 2 * pi * rand(1, size(seq_up, 2));     % 序列级唯一随机相位
+    phi_seq = 2 * pi * rand(size(seq_up, 1), 1);     % 序列级唯一随机相位
     U_master_seq = A_rt * exp(1i * phi_seq);         % [1 x (4272)]
 end
 
@@ -332,7 +332,7 @@ function [signal60_clean_patch, signal60_input_patch, U_master_patch] = ...
     signal60_clean_patch = seq60_clean(:, input_s:input_e);
     signal60_input_patch = seq60_input(:, input_s:input_e);
 
-    U_master_patch = U_master_seq(input_s:input_e);   % [1 x 1200]
+    U_master_patch = U_master_seq;   % [1 x 1200]
 end
 
 % 生成一patch的信号对应的掩码（1200，1200）
