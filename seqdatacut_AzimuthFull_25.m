@@ -87,7 +87,7 @@ for d = 1:length(DIR_LIST)
     test_files  = filestructs(end - num_test + 1 : end);
 
     % 载入该底图归一化参数文件
-    save_path = ROOT_DIR + "_rangeq"+ num2str(q) + ".mat";
+    save_path = ROOT_DIR + "_azimuthq"+ num2str(q) + ".mat";
     THpath = fullfile(ROOT_DIR, save_path);
     load(THpath);
 
@@ -172,7 +172,7 @@ for d = 1:length(DIR_LIST)
                     RCMC_crop = RCMC(RC_crop, S60.lambda, S60.fnrn, S60.fnan, S60.R0, S60.C, S60.v);
                     IMG_high  = SAR_Imaging(RCMC_crop, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
                     roi_crop = abs(IMG_high(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
-                    norm_L_high = single(minmaxnormalize_image(roi_crop, V_MAX_180_L, V_MIN_180_L));
+                    norm_L_high = single(minmaxnormalize_image(roi_crop, V_MAX_Q_L, V_MIN_Q_L));
                     imagesc(norm_L_high);axis image;colormap gray;
                     seq_input_L(:,:,k) = crop_center(norm_L_high,  PATCH_SIZE);
 

@@ -221,7 +221,7 @@ for d = 1:length(DIR_LIST)
                             % RC
                             RC_high = Range_Compress(channel_1bit_high, S60.fc, tnrn_up, S60.gama, S60.R0, S60.C, Fs_up, S60.Tp);
                             % 下采样,得上采样RC
-                            RC_up = crop_range_doppler_to_width(RC_high, S60.nan);
+                            RC_up = crop_range_doppler_to_width(RC_high, S60.nrn);
                             
                             % 原数据RC
                             channel_rt_1bit_60 = quantize_1bit_with_U(signal60_input_patch, U_master_patch(1:q:end, :));
