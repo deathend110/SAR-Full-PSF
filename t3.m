@@ -18,7 +18,7 @@ clear; clc; close all;
 
 %% ====================== 配置区 ======================
 
-cfg.base_dir = "G:\MATLAB-G\SAR Full PSF\Sequence_Dataset_AzimuthMix_q3_rt_only";
+cfg.base_dir = "G:\MATLAB-G\SAR Full PSF\Sequence_Dataset_RangeMix_q3_rt_only";
 
 % 可选:
 %   "DB"      -> 读取 base_dir\DB\split
