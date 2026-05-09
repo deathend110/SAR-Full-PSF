@@ -87,7 +87,8 @@ for d = 1:length(DIR_LIST)
     test_files  = filestructs(end - num_test + 1 : end);
 
     % 载入该底图归一化参数文件
-    THpath = fullfile(ROOT_DIR, ROOT_DIR + ".mat");
+    save_path = ROOT_DIR + "_rangeq"+ num2str(q) + ".mat";
+    THpath = fullfile(ROOT_DIR, save_path);
     load(THpath);
 
     fprintf('\n[%s] 共 %d 条轨迹 | 训练集: %d 条 (%.1f%%) | 测试集: %d 条\n', ...
@@ -336,139 +337,6 @@ function X_crop = crop_azimuth_doppler_to_width(X, target_width)
     X_crop = ifft(ifftshift(Xf_crop, 2), [], 2);
 end
 
-% 能量对齐并返回对齐拼接后的RC,要考虑1.不同混合率,2.不同混合方向
-function [RC, info] = energy_crop(RC_up, RC_down, mode_mask_1200, buffer)
-% ENERGY_CROP
-% 根据 mode_mask_1200 自动判断 0/1 区域和边界，
-% 将 mask==1 对应的数据 RC_up 能量对齐到 mask==0 对应的数据 RC_down，
-% 最后按 mask 拼接输出 RC。
-%
-% 输入:
-%   RC_up          : mask==1 对应的数据, size = [Nr, Na]
-%   RC_down         : mask==0 对应的数据, size = [Nr, Na]
-%   mode_mask_1200  : 1 x Na 或 Na x 1, 只包含 0 和 1
-%   buffer          : 边界两侧用于估计能量的宽度
-%
-% 输出:
-%   RC              : 拼接后的数据
-%   info            : 调试信息，包括边界、方向、能量、缩放系数等
-
-    % ---------- 基础检查 ----------
-    mode_mask = mode_mask_1200(:).';   % 强制变成行向量
-
-    [Nr1, Na1] = size(RC_up);
-    [Nr0, Na0] = size(RC_down);
-
-    if Nr1 ~= Nr0 || Na1 ~= Na0
-        error("RC_one 和 RC_zero 尺寸不一致: RC_one=[%d,%d], RC_zero=[%d,%d]", ...
-            Nr1, Na1, Nr0, Na0);
-    end
-
-    Na = Na1;
-
-    if numel(mode_mask) ~= Na
-        error("mode_mask_1200 长度必须等于 RC 的列数。mask长度=%d, RC列数=%d", ...
-            numel(mode_mask), Na);
-    end
-
-    unique_vals = unique(mode_mask);
-    if ~all(ismember(unique_vals, [0, 1]))
-        error("mode_mask_1200 只能包含 0 和 1。");
-    end
-
-    if nargin < 4 || isempty(buffer)
-        buffer = 50;
-    end
-
-    % ---------- 找边界 ----------
-    % diff ~= 0 的地方就是 0/1 发生跳变的位置
-    change_idx = find(diff(mode_mask) ~= 0);
-
-    if isempty(change_idx)
-        error("mode_mask_1200 中没有检测到 0/1 边界。");
-    end
-
-    if numel(change_idx) > 1
-        warning("检测到多个 0/1 边界，将使用第一个边界。change_idx = %s", ...
-            mat2str(change_idx));
-    end
-
-    K_boundary = change_idx(1);
-    left_val  = mode_mask(K_boundary);
-    right_val = mode_mask(K_boundary + 1);
-
-    % 例如:
-    % 如果 left_val=1, right_val=0，说明左边是 1，右边是 0
-    % 如果 left_val=0, right_val=1，说明左边是 0，右边是 1
-
-    % ---------- 边界附近窗口 ----------
-    idx_left_edge  = max(1, K_boundary - buffer + 1) : K_boundary;
-    idx_right_edge = (K_boundary + 1) : min(Na, K_boundary + buffer);
-
-    if isempty(idx_left_edge) || isempty(idx_right_edge)
-        error("边界附近窗口为空，请检查 K_boundary=%d, buffer=%d, Na=%d", ...
-            K_boundary, buffer, Na);
-    end
-
-    % ---------- 根据边界左右的 mask 值，分别取 1 区域和 0 区域边界能量 ----------
-    if left_val == 1 && right_val == 0
-        % 左边是 1，右边是 0
-        idx_one_edge  = idx_left_edge;
-        idx_zero_edge = idx_right_edge;
-
-        direction = "one_left_zero_right";
-
-    elseif left_val == 0 && right_val == 1
-        % 左边是 0，右边是 1
-        idx_zero_edge = idx_left_edge;
-        idx_one_edge  = idx_right_edge;
-
-        direction = "zero_left_one_right";
-
-    else
-        error("边界判断异常。left_val=%d, right_val=%d", left_val, right_val);
-    end
-
-    % ---------- 计算边界附近能量 ----------
-    power_one_edge  = mean(abs(RC_up(:,  idx_one_edge)).^2,  'all');
-    power_zero_edge = mean(abs(RC_down(:, idx_zero_edge)).^2, 'all');
-    
-    % eps_power = 1e-12;
-    
-    % if power_one_edge < eps_power
-    %     warning("mask==1 边界能量过小，scale_factor 设置为 1。");
-    %     scale_factor = 1;
-    % else
-    %     % 目标：把 1 的能量对齐到 0
-    %     scale_factor = sqrt((power_zero_edge + eps_power) / (power_one_edge + eps_power));
-    % end
-    
-    scale_factor = 0.34;
-    RC_one_aligned = RC_up * scale_factor;
-
-    % ---------- 按 mask 拼接 ----------
-    RC = zeros(size(RC_up), 'like', RC_up);
-
-    idx_one_all  = mode_mask == 1;
-    idx_zero_all = mode_mask == 0;
-
-    RC(:, idx_one_all)  = RC_one_aligned(:, idx_one_all);
-    RC(:, idx_zero_all) = RC_down(:, idx_zero_all);
-
-    % ---------- 输出调试信息 ----------
-    info = struct();
-    info.K_boundary = K_boundary;
-    info.left_val = left_val;
-    info.right_val = right_val;
-    info.direction = direction;
-    info.idx_one_edge = idx_one_edge;
-    info.idx_zero_edge = idx_zero_edge;
-    info.power_one_edge = power_one_edge;
-    info.power_zero_edge = power_zero_edge;
-    info.scale_factor = scale_factor;
-    info.num_one = sum(idx_one_all);
-    info.num_zero = sum(idx_zero_all);
-end
 
 % 从600的图片中裁剪512的区域
 function patch = crop_center(img, patch_size)

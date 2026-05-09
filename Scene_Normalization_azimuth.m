@@ -97,7 +97,7 @@ for q = q_list
                 % colorbar;clim([0 1]);axis image;title("q-upsample-1bit");
                 
                 % ---------- [链路 3] 60Mhz-1bit成像 ----------
-                channel_1bit_60 = channel_1bit_high(:, 1:q:end);
+                channel_1bit_60 = quantize_1bit_with_U(signal_60, U_master_patch(1, 1:q:end));
                 % RC
                 RC_60 = Range_Compress(channel_1bit_60, S60.fc, S60.tnrn, S60.gama, S60.R0, S60.C, S60.Fs, S60.Tp);
                 % 低采样率参数下继续成像
@@ -131,7 +131,7 @@ for q = q_list
                 V_MIN_60_L  = min(prctile(scene_60, 0.1), V_MIN_60_L);
                 
             else
-                disp(['  => 场景 [', folderName, '] 数据读取失败或文件不符合要求。']);
+                disp(['  => 场景 [', filepath, '] 数据读取失败或文件不符合要求。']);
             end
             
         end
@@ -150,7 +150,7 @@ for q = q_list
     
     end
     
-     disp('%d倍上采样的全局阈值统计完毕！', q);
+     fprintf('%d倍上采样的全局阈值统计完毕！', q);
 end
 
 % 一次生成全局RT阈值（方位向要用，但是距离向不用，因为RT的阈值波动是以列为单位的，距离向列数不变，不影响

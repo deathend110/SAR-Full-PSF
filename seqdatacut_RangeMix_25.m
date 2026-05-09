@@ -87,7 +87,8 @@ for d = 1:length(DIR_LIST)
     test_files  = filestructs(end - num_test + 1 : end);
 
     % 载入该底图归一化参数文件
-    THpath = fullfile(ROOT_DIR, ROOT_DIR + ".mat");
+    save_path = ROOT_DIR + "_rangeq"+ num2str(q) + ".mat";
+    THpath = fullfile(ROOT_DIR, save_path);
     load(THpath);
 
     fprintf('\n[%s] 共 %d 条轨迹 | 训练集: %d 条 (%.1f%%) | 测试集: %d 条\n', ...
