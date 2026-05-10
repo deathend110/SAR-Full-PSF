@@ -1,15 +1,16 @@
 clear; clc; close all;
 
 %% =========================================================
-%  主脚本：生成方位向 mixed 采样率序列数据集（去高斯噪声净化版）
+%  主脚本：生成方位向 mixed 采样率序列数据集（15帧，去高斯噪声净化版）
+%  当前脚本对应 q=3，在方位向RC结果上按掩码拼接 q倍上采样链路和60MHz链路。
 %
 %  核心逻辑：
-%  1) 全局 512 有效轴定义 H/L/H/L/H = 640/896/512/896/640
-%  2) 每条序列先切 1200x4272 的 60MHz 大块
-%  3) 序列级生成 master 随机相位阈值场（无高斯噪声）
-%  4) 每帧取 1200x1200 patch，GT / low / high / mixed 统一通过成像接口
-%  5) 输出 600x600，再裁成 512x512，堆成 25 帧序列
-%  6) HDF5(.mat) 仅保存 Linear 一套
+%  1) 全局512有效轴为 H(768)-L(768)-H(768)，对应帧模式：3高-3混-3低-3混-3高。
+%  2) 每条序列先切 1200x2992 的 60MHz 大块，再逐帧取 1200x1200 patch。
+%  3) 序列级生成同一个 master 随机相位RT阈值场，保证15帧阈值相位连续。
+%  4) high帧走方位向 q 倍上采样RT 1-bit链路；low帧走60MHz RT 1-bit链路。
+%  5) mixed帧先分别得到 high/low 的距离压缩结果，再按 mode_mask_1200 能量对齐并拼接后成像。
+%  6) 成像ROI为600x600，中心裁成512x512，HDF5(.mat)仅保存Linear一套序列。
 %% =========================================================
 
 %% ==================== 配置区 ====================
@@ -18,21 +19,21 @@ DIR_LIST = ["SAR_Dataset_Bangkok_1", "SAR_Dataset_city1_histeq", ...
             "SAR_Dataset_filed", "SAR_Dataset_port", "SAR_Dataset_suburb"];
 
 % 序列参数
-N_SEQ          = 25;
+N_SEQ          = 15;
 STEP           = 128;
-SEQ_STEP       = 4 * STEP;       % 序列之间滑动步长，可调整
+SEQ_STEP       = 3 * STEP;       % 序列之间滑动步长，可调整
 SIG_H          = 1200;           % 每帧输入信号高度
 SIG_W          = 1200;           % 每帧输入信号宽度
 IMG_VALID      = 600;            % 成像后有效区域大小
 PATCH_SIZE     = 512;            % 最终入序列 patch
 VALID_MARGIN   = (SIG_W - PATCH_SIZE) / 2;   % 344
-LOGIC_LEN_512  = PATCH_SIZE + (N_SEQ - 1) * STEP;   % 3584
-INPUT_LEN_1200 = SIG_W      + (N_SEQ - 1) * STEP;   % 4272
+LOGIC_LEN_512  = PATCH_SIZE + (N_SEQ - 1) * STEP;   % 2304
+INPUT_LEN_1200 = SIG_W      + (N_SEQ - 1) * STEP;   % 2992
 
 % RT / mixed 参数
 q             = 3;       % 方位向上采样倍率
 As            = 0.6;     % RT 阈值系数
-EDGE_BUFFER   = 50;      % mixed 能量对齐 buffer
+EDGE_BUFFER   = 64;      % mixed 能量对齐 buffer
 
 % 数据集命名
 BASE_TAG = "Sequence_Dataset_AzimuthMix_q" + string(q) + "_rt_only";
@@ -43,7 +44,7 @@ rng(42);
 S60 = load("FS60_params.mat");
 
 % 高低采样率mask
-% H(640) - L(896) - H(512) - L(896) - H(640)
+% 768（高）——768（低）——768（高）
 global_mode_mask_512 = build_global_mode_mask_512(LOGIC_LEN_512);
 
 %% ==================== 输出目录 ====================
@@ -116,7 +117,7 @@ for d = 1:length(DIR_LIST)
 
             [h60, width60] = size(channel_60_clean);
 
-            % 能切出 1200x4272 大块的起点
+            % 能切出 1200x2992 大块的起点
             max_start = width60 - INPUT_LEN_1200 + 1;
             if max_start < 1
                 continue;
@@ -128,7 +129,7 @@ for d = 1:length(DIR_LIST)
             end
 
             for block_start = block_starts
-                % ========== 切当前序列的大块：1200 x 4272 ==========
+                % ========== 切当前序列的大块：1200 x 2992 ==========
                 seq60_clean = extract_sequence_block_60mhz(channel_60_clean, block_start, SIG_H, INPUT_LEN_1200);
                 seq60_input = extract_sequence_block_60mhz(channel_60_input, block_start, SIG_H, INPUT_LEN_1200);
 
@@ -157,6 +158,7 @@ for d = 1:length(DIR_LIST)
                     IMG_gt  = SAR_Imaging(RCMC_gt, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
                     roi_gt = abs(IMG_gt(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
                     img_gt_l_600 = single(minmaxnormalize_image(roi_gt, V_MAX_GT_L, V_MIN_GT_L));
+                    % imagesc(img_gt_l_600);axis image;colorbar;
                     seq_GT_L(:,:,k)    = crop_center(img_gt_l_600,  PATCH_SIZE);
 
                     % ---------- input 成像 ----------
@@ -169,6 +171,7 @@ for d = 1:length(DIR_LIST)
                             IMG_low  = SAR_Imaging(RCMC_low, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
                             roi_low = abs(IMG_low(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
                             norm_L_low = single(minmaxnormalize_image(roi_low, V_MAX_60_L, V_MIN_60_L));
+                            % imagesc(norm_L_low);axis image;colorbar;
                             seq_input_L(:,:,k) = crop_center(norm_L_low,  PATCH_SIZE);
 
                         case "high"
@@ -185,6 +188,7 @@ for d = 1:length(DIR_LIST)
                             IMG_high  = SAR_Imaging(RCMC_crop, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
                             roi_crop = abs(IMG_high(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
                             norm_L_high = single(minmaxnormalize_image(roi_crop, V_MAX_Q_L, V_MIN_Q_L));
+                            % imagesc(norm_L_high);axis image;colorbar;
                             seq_input_L(:,:,k) = crop_center(norm_L_high,  PATCH_SIZE);
                 
                         case "mixed"
@@ -203,13 +207,14 @@ for d = 1:length(DIR_LIST)
                             
                             % 拼接q3和q1的RC
                             % 能量对齐
-                            [RC_mix, info] = energy_crop(RC_up, RC_down, mode_mask_1200, EDGE_BUFFER);
+                            [RC_mix, ~] = energy_crop(RC_up, RC_down, mode_mask_1200, EDGE_BUFFER, q);
 
                             % 低采样率参数下继续成像
                             RCMC_mix = RCMC(RC_mix, S60.lambda, S60.fnrn, S60.fnan, S60.R0, S60.C, S60.v);
                             IMG_mix  = SAR_Imaging(RCMC_mix, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
                             roi_mix = abs(IMG_mix(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
                             norm_L_mix = single(minmaxnormalize_image(roi_mix, V_MAX_60_L, V_MIN_60_L));
+                            % imagesc(norm_L_mix);axis image;colorbar;
                             seq_input_L(:,:,k) = crop_center(norm_L_mix,  PATCH_SIZE);
                 
                         otherwise
@@ -260,13 +265,12 @@ fprintf('\n🎉 全部完成。\n');
 
 % 获取全局掩膜
 function global_mode_mask_512 = build_global_mode_mask_512(logic_len)
-    assert(logic_len == 3584, '当前固定逻辑长度应为 3584');
+    assert(logic_len == 2304, '当前固定逻辑长度应为 2304');
     global_mode_mask_512 = false(1, logic_len);  % false=low, true=high
 
-    % H(640) - L(896) - H(512) - L(896) - H(640)
-    global_mode_mask_512(1:640)       = true;
-    global_mode_mask_512(1537:2048)   = true;
-    global_mode_mask_512(2945:3584)   = true;
+    % H(768) - L(768) - H(768)
+    global_mode_mask_512(1:768)       = true;
+    global_mode_mask_512(1536+1:2304)   = true;
 end
 
 % 裁剪4000+的整体信号块
@@ -286,13 +290,13 @@ end
 
 % 一次生成全局RT阈值
 function [U_master_seq, sigma_seq, A_rt] = build_master_threshold_seq(seq60_input, q, As)
-    seq_up = azimuth_upsample_fft(seq60_input, q);   % [1200 x (3*4272)]
+    seq_up = azimuth_upsample_fft(seq60_input, q);   % [1200 x (q*2992)]
 
     sigma_seq = sqrt(2 / pi) * mean(abs(seq_up(:)));
     A_rt = As * sigma_seq;
 
     phi_seq = 2 * pi * rand(1, size(seq_up, 2));     % 序列级唯一随机相位
-    U_master_seq = A_rt * exp(1i * phi_seq);         % [1 x (3*4272)]
+    U_master_seq = A_rt * exp(1i * phi_seq);         % [1 x (q*2992)]
 end
 
 % 从整段序列信号中截取一patch的信号（1200，1200）
@@ -389,7 +393,7 @@ function X_crop = crop_azimuth_doppler_to_width(X, target_width)
 end
 
 % 能量对齐并返回对齐拼接后的RC,要考虑1.不同混合率,2.不同混合方向
-function [RC, info] = energy_crop(RC_up, RC_down, mode_mask_1200, buffer)
+function [RC, info] = energy_crop(RC_up, RC_down, mode_mask_1200, buffer, q)
 % ENERGY_CROP
 % 根据 mode_mask_1200 自动判断 0/1 区域和边界，
 % 将 mask==1 对应的数据 RC_up 能量对齐到 mask==0 对应的数据 RC_down，
@@ -400,6 +404,7 @@ function [RC, info] = energy_crop(RC_up, RC_down, mode_mask_1200, buffer)
 %   RC_down         : mask==0 对应的数据, size = [Nr, Na]
 %   mode_mask_1200  : 1 x Na 或 Na x 1, 只包含 0 和 1
 %   buffer          : 边界两侧用于估计能量的宽度
+%   q               : 根据实际上采样率估计能量差值
 %
 % 输出:
 %   RC              : 拼接后的数据
@@ -485,17 +490,17 @@ function [RC, info] = energy_crop(RC_up, RC_down, mode_mask_1200, buffer)
     power_one_edge  = mean(abs(RC_up(:,  idx_one_edge)).^2,  'all');
     power_zero_edge = mean(abs(RC_down(:, idx_zero_edge)).^2, 'all');
     
-    % eps_power = 1e-12;
+    eps_power = 1e-12;
     
-    % if power_one_edge < eps_power
-    %     warning("mask==1 边界能量过小，scale_factor 设置为 1。");
-    %     scale_factor = 1;
-    % else
-    %     % 目标：把 1 的能量对齐到 0
-    %     scale_factor = sqrt((power_zero_edge + eps_power) / (power_one_edge + eps_power));
-    % end
+    if power_one_edge < eps_power
+        warning("mask==1 边界能量过小，scale_factor 设置为 1。");
+        scale_factor = 1;
+    else
+        % 目标：把 1 的能量对齐到 0
+        scale_factor = sqrt((power_zero_edge + eps_power) / (power_one_edge + eps_power));
+    end
     
-    scale_factor = 0.34;
+    % scale_factor = 1/q;
     RC_one_aligned = RC_up * scale_factor;
 
     % ---------- 按 mask 拼接 ----------

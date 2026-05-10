@@ -1,16 +1,17 @@
 clear; clc; close all;
 
 %% =========================================================
-%  附属脚本：生成距离向 mixed 采样率序列数据集（去高斯噪声净化版）
-%  比如全2，4，6采样率数据。目的是为了做对比测试
+%  附属脚本：生成距离向全上采样序列数据集（15帧，去高斯噪声净化版）
+%  当前脚本对应 q=2，全帧均走“距离向上采样 -> RT 1-bit量化 -> 距离压缩后降回60MHz距离采样 -> 成像”链路。
+%  主要用于和 RangeMix q=3 的混合采样数据做对应对比。
 
 %  核心逻辑：
-%  1) 全局 512 有效轴定义 H/L/H/L/H = 640/896/512/896/640
-%  2) 每条序列先切 1200x4272 的 60MHz 大块
-%  3) 序列级生成 master 随机相位阈值场（无高斯噪声）
-%  4) 每帧取 1200x1200 patch，GT / low / high / mixed 统一通过成像接口
-%  5) 输出 600x600，再裁成 512x512，堆成 25 帧序列
-%  6) HDF5(.mat) 仅保存 Linear 一套
+%  1) 15帧序列，STEP=128，512有效轴逻辑长度为 2304。
+%  2) 每条序列先切 1200x2992 的 60MHz 大块，再逐帧取 1200x1200 patch。
+%  3) 序列级生成同一个 master 随机相位RT阈值场，距离向上采样后沿距离维扩展。
+%  4) GT 使用60MHz clean回波成像；input 使用距离向 q 倍上采样后的RT 1-bit链路成像。
+%  5) 成像ROI为600x600，中心裁成512x512，堆成 512x512x15 的Linear序列。
+%  6) HDF5(.mat) 仅保存 Linear 一套：seq_GT_L、seq_input_L、frame_mode_id、mode_mask_512_all等。
 %% =========================================================
 
 %% ==================== 配置区 ====================
@@ -19,21 +20,20 @@ DIR_LIST = ["SAR_Dataset_Bangkok_1", "SAR_Dataset_city1_histeq", ...
             "SAR_Dataset_filed", "SAR_Dataset_port", "SAR_Dataset_suburb"];
 
 % 序列参数
-N_SEQ          = 25;
+N_SEQ          = 15;
 STEP           = 128;
-SEQ_STEP       = 4 * STEP;       % 序列之间滑动步长，可调整
+SEQ_STEP       = 3 * STEP;       % 序列之间滑动步长，可调整
 SIG_H          = 1200;           % 每帧输入信号高度
 SIG_W          = 1200;           % 每帧输入信号宽度
 IMG_VALID      = 600;            % 成像后有效区域大小
 PATCH_SIZE     = 512;            % 最终入序列 patch
 VALID_MARGIN   = (SIG_W - PATCH_SIZE) / 2;   % 344
-LOGIC_LEN_512  = PATCH_SIZE + (N_SEQ - 1) * STEP;   % 3584
-INPUT_LEN_1200 = SIG_W      + (N_SEQ - 1) * STEP;   % 4272
+LOGIC_LEN_512  = PATCH_SIZE + (N_SEQ - 1) * STEP;   % 2304
+INPUT_LEN_1200 = SIG_W      + (N_SEQ - 1) * STEP;   % 2992
 
 % RT / mixed 参数
 q             = 2;       % 距离向上采样倍率
 As            = 0.6;     % RT 阈值系数
-EDGE_BUFFER   = 50;      % mixed 能量对齐 buffer
 
 % 数据集命名
 BASE_TAG = "Sequence_Dataset_RangeFull_q" + string(q) + "_rt_only";
@@ -116,7 +116,7 @@ for d = 1:length(DIR_LIST)
 
             [h60, width60] = size(channel_60_clean);
 
-            % 能切出 1200x4272 大块的起点
+            % 能切出 1200x2992 大块的起点
             max_start = width60 - INPUT_LEN_1200 + 1;
             if max_start < 1
                 continue;
@@ -128,7 +128,7 @@ for d = 1:length(DIR_LIST)
             end
 
             for block_start = block_starts
-                % ========== 切当前序列的大块：1200 x 4272 ==========
+                % ========== 切当前序列的大块：1200 x 2992 ==========
                 seq60_clean = extract_sequence_block_60mhz(channel_60_clean, block_start, SIG_H, INPUT_LEN_1200);
                 seq60_input = extract_sequence_block_60mhz(channel_60_input, block_start, SIG_H, INPUT_LEN_1200);
 
@@ -186,7 +186,7 @@ for d = 1:length(DIR_LIST)
                     % 距离向上采样后再进行 1bit 阈值量化，虽然仍是 1bit 信号，但由于带限插值与相干成像增益，
                     % 重建图像的线性幅度分布可能更接近 60MHz GT，而不再与 180MHz 直降采样链路一致。
                     % roi_crop = roi_crop / prctile(roi_crop(:), 99);
-                    imagesc(norm_L_high);axis image;colormap gray;
+                    % imagesc(norm_L_high);axis image;colormap gray;
                     seq_input_L(:,:,k) = crop_center(norm_L_high,  PATCH_SIZE);
                     
 
@@ -249,14 +249,14 @@ end
 
 % 一次生成全局RT阈值（方位向要用，但是距离向不用，因为RT的阈值波动是以列为单位的，距离向列数不变，不影响
 function [U_master_seq, sigma_seq, A_rt] = build_master_threshold_seq(seq60_input, q, As)
-    seq_up = range_upsample_fft(seq60_input, q);   % [1200*3 x (4272)]
+    seq_up = range_upsample_fft(seq60_input, q);   % [q*1200 x 2992]
     
     % 上采样后的阈值和没有上采样的阈值是一致的，这里可以统一用sigma_seq
     sigma_seq = sqrt(2 / pi) * mean(abs(seq_up(:)));
     A_rt = As * sigma_seq;
 
     phi_seq = 2 * pi * rand(size(seq_up, 1), 1);     % 序列级唯一随机相位
-    U_master_seq = A_rt * exp(1i * phi_seq);         % [1 x (4272)]
+    U_master_seq = A_rt * exp(1i * phi_seq);         % [q*1200 x 1]
 end
 
 % 从整段序列信号中截取一patch的信号（1200，1200）

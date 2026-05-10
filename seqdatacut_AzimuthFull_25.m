@@ -1,16 +1,17 @@
 clear; clc; close all;
 
 %% =========================================================
-%  附属脚本：生成方位向固定采样率序列数据集（去高斯噪声净化版）
-%  比如全2，4，6采样率数据。目的是为了做对比测试
+%  附属脚本：生成方位向全上采样序列数据集（15帧，去高斯噪声净化版）
+%  当前脚本对应 q=2，全帧均走“方位向上采样 -> RT 1-bit量化 -> 距离压缩后降回60MHz方位采样 -> 成像”链路。
+%  主要用于和 AzimuthMix q=3 的混合采样数据做对应对比。
 %  
 %  核心逻辑：
-%  1) 全局 512 有效轴定义 H/L/H/L/H = 640/896/512/896/640
-%  2) 每条序列先切 1200x4272 的 60MHz 大块
-%  3) 序列级生成 master 随机相位阈值场（无高斯噪声）
-%  4) 每帧取 1200x1200 patch，GT / low / high / mixed 统一通过成像接口
-%  5) 输出 600x600，再裁成 512x512，堆成 25 帧序列
-%  6) HDF5(.mat) 仅保存 Linear 一套
+%  1) 15帧序列，STEP=128，512有效轴逻辑长度为 2304。
+%  2) 每条序列先切 1200x2992 的 60MHz 大块，再逐帧取 1200x1200 patch。
+%  3) 序列级生成同一个 master 随机相位RT阈值场，保证15帧阈值相位连续。
+%  4) GT 使用60MHz clean回波成像；input 使用方位向 q 倍上采样后的RT 1-bit链路成像。
+%  5) 成像ROI为600x600，中心裁成512x512，堆成 512x512x15 的Linear序列。
+%  6) HDF5(.mat) 仅保存 Linear 一套：seq_GT_L、seq_input_L、frame_mode_id、mode_mask_512_all等。
 %% =========================================================
 
 %% ==================== 配置区 ====================
@@ -19,21 +20,20 @@ DIR_LIST = ["SAR_Dataset_Bangkok_1", "SAR_Dataset_city1_histeq", ...
             "SAR_Dataset_filed", "SAR_Dataset_port", "SAR_Dataset_suburb"];
 
 % 序列参数
-N_SEQ          = 25;
+N_SEQ          = 15;
 STEP           = 128;
-SEQ_STEP       = 4 * STEP;       % 序列之间滑动步长，可调整
+SEQ_STEP       = 3 * STEP;       % 序列之间滑动步长，可调整
 SIG_H          = 1200;           % 每帧输入信号高度
 SIG_W          = 1200;           % 每帧输入信号宽度
 IMG_VALID      = 600;            % 成像后有效区域大小
 PATCH_SIZE     = 512;            % 最终入序列 patch
 VALID_MARGIN   = (SIG_W - PATCH_SIZE) / 2;   % 344
-LOGIC_LEN_512  = PATCH_SIZE + (N_SEQ - 1) * STEP;   % 3584
-INPUT_LEN_1200 = SIG_W      + (N_SEQ - 1) * STEP;   % 4272
+LOGIC_LEN_512  = PATCH_SIZE + (N_SEQ - 1) * STEP;   % 2304
+INPUT_LEN_1200 = SIG_W      + (N_SEQ - 1) * STEP;   % 2992
 
 % RT / mixed 参数
 q             = 2;       % 方位向上采样倍率
 As            = 0.6;     % RT 阈值系数
-EDGE_BUFFER   = 50;      % mixed 能量对齐 buffer
 
 % 数据集命名
 BASE_TAG = "Sequence_Dataset_AzimuthFull_q" + string(q) + "_rt_only";
@@ -116,7 +116,7 @@ for d = 1:length(DIR_LIST)
 
             [h60, width60] = size(channel_60_clean);
 
-            % 能切出 1200x4272 大块的起点
+            % 能切出 1200x2992 大块的起点
             max_start = width60 - INPUT_LEN_1200 + 1;
             if max_start < 1
                 continue;
@@ -128,7 +128,7 @@ for d = 1:length(DIR_LIST)
             end
 
             for block_start = block_starts
-                % ========== 切当前序列的大块：1200 x 4272 ==========
+                % ========== 切当前序列的大块：1200 x 2992 ==========
                 seq60_clean = extract_sequence_block_60mhz(channel_60_clean, block_start, SIG_H, INPUT_LEN_1200);
                 seq60_input = extract_sequence_block_60mhz(channel_60_input, block_start, SIG_H, INPUT_LEN_1200);
 
@@ -173,7 +173,7 @@ for d = 1:length(DIR_LIST)
                     IMG_high  = SAR_Imaging(RCMC_crop, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
                     roi_crop = abs(IMG_high(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
                     norm_L_high = single(minmaxnormalize_image(roi_crop, V_MAX_Q_L, V_MIN_Q_L));
-                    imagesc(norm_L_high);axis image;colormap gray;
+                    % imagesc(norm_L_high);axis image;colormap gray;
                     seq_input_L(:,:,k) = crop_center(norm_L_high,  PATCH_SIZE);
 
                     frame_mode_id(k)       = encode_frame_mode(frame_mode);
@@ -235,13 +235,13 @@ end
 
 % 一次生成全局RT阈值
 function [U_master_seq, sigma_seq, A_rt] = build_master_threshold_seq(seq60_input, q, As)
-    seq_up = azimuth_upsample_fft(seq60_input, q);   % [1200 x (3*4272)]
+    seq_up = azimuth_upsample_fft(seq60_input, q);   % [1200 x (q*2992)]
 
     sigma_seq = sqrt(2 / pi) * mean(abs(seq_up(:)));
     A_rt = As * sigma_seq;
 
     phi_seq = 2 * pi * rand(1, size(seq_up, 2));     % 序列级唯一随机相位
-    U_master_seq = A_rt * exp(1i * phi_seq);         % [1 x (3*4272)]
+    U_master_seq = A_rt * exp(1i * phi_seq);         % [1 x (q*2992)]
 end
 
 % 从整段序列信号中截取一patch的信号（1200，1200）

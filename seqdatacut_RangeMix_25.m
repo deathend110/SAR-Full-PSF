@@ -1,15 +1,16 @@
 clear; clc; close all;
 
 %% =========================================================
-%  主脚本：生成距离向 mixed 采样率序列数据集（去高斯噪声净化版）
+%  主脚本：生成距离向 mixed 采样率序列数据集（15帧，去高斯噪声净化版）
+%  当前脚本对应 q=3，在距离向RC结果上构造 q倍上采样链路和60MHz链路，再按序列掩码拼接。
 %
 %  核心逻辑：
-%  1) 全局 512 有效轴定义 H/L/H/L/H = 640/896/512/896/640
-%  2) 每条序列先切 1200x4272 的 60MHz 大块
-%  3) 序列级生成 master 随机相位阈值场（无高斯噪声）
-%  4) 每帧取 1200x1200 patch，GT / low / high / mixed 统一通过成像接口
-%  5) 输出 600x600，再裁成 512x512，堆成 25 帧序列
-%  6) HDF5(.mat) 仅保存 Linear 一套
+%  1) 全局512有效轴为 H(768)-L(768)-H(768)，对应帧模式：3高-3混-3低-3混-3高。
+%  2) 每条序列先切 1200x2992 的 60MHz 大块，再逐帧取 1200x1200 patch。
+%  3) 序列级生成同一个 master 随机相位RT阈值场，距离向上采样后沿距离维扩展。
+%  4) high帧走距离向 q 倍上采样RT 1-bit链路；low帧走60MHz RT 1-bit链路。
+%  5) mixed帧先分别得到 high/low 的距离压缩结果，再按 mode_mask_1200 能量对齐并拼接后成像。
+%  6) 成像ROI为600x600，中心裁成512x512，HDF5(.mat)仅保存Linear一套序列。
 %% =========================================================
 
 %% ==================== 配置区 ====================
@@ -18,21 +19,21 @@ DIR_LIST = ["SAR_Dataset_Bangkok_1", "SAR_Dataset_city1_histeq", ...
             "SAR_Dataset_filed", "SAR_Dataset_port", "SAR_Dataset_suburb"];
 
 % 序列参数
-N_SEQ          = 25;
+N_SEQ          = 15;
 STEP           = 128;
-SEQ_STEP       = 4 * STEP;       % 序列之间滑动步长，可调整
+SEQ_STEP       = 3 * STEP;       % 序列之间滑动步长，可调整
 SIG_H          = 1200;           % 每帧输入信号高度
 SIG_W          = 1200;           % 每帧输入信号宽度
 IMG_VALID      = 600;            % 成像后有效区域大小
 PATCH_SIZE     = 512;            % 最终入序列 patch
 VALID_MARGIN   = (SIG_W - PATCH_SIZE) / 2;   % 344
-LOGIC_LEN_512  = PATCH_SIZE + (N_SEQ - 1) * STEP;   % 3584
-INPUT_LEN_1200 = SIG_W      + (N_SEQ - 1) * STEP;   % 4272
+LOGIC_LEN_512  = PATCH_SIZE + (N_SEQ - 1) * STEP;   % 2304
+INPUT_LEN_1200 = SIG_W      + (N_SEQ - 1) * STEP;   % 2992
 
 % RT / mixed 参数
 q             = 3;       % 距离向上采样倍率
 As            = 0.6;     % RT 阈值系数
-EDGE_BUFFER   = 50;      % mixed 能量对齐 buffer
+EDGE_BUFFER   = 64;      % mixed 能量对齐 buffer
 
 % 数据集命名
 BASE_TAG = "Sequence_Dataset_RangeMix_q" + string(q) + "_rt_only";
@@ -43,7 +44,7 @@ rng(42);
 S60 = load("FS60_params.mat");
 
 % 高低采样率mask
-% H(640) - L(896) - H(512) - L(896) - H(640)
+% 768（高）——768（低）——768（高）
 global_mode_mask_512 = build_global_mode_mask_512(LOGIC_LEN_512);
 
 %% ==================== 输出目录 ====================
@@ -116,7 +117,7 @@ for d = 1:length(DIR_LIST)
 
             [h60, width60] = size(channel_60_clean);
 
-            % 能切出 1200x4272 大块的起点
+            % 能切出 1200x2992 大块的起点
             max_start = width60 - INPUT_LEN_1200 + 1;
             if max_start < 1
                 continue;
@@ -128,7 +129,7 @@ for d = 1:length(DIR_LIST)
             end
 
             for block_start = block_starts
-                % ========== 切当前序列的大块：1200 x 4272 ==========
+                % ========== 切当前序列的大块：1200 x 2992 ==========
                 seq60_clean = extract_sequence_block_60mhz(channel_60_clean, block_start, SIG_H, INPUT_LEN_1200);
                 seq60_input = extract_sequence_block_60mhz(channel_60_input, block_start, SIG_H, INPUT_LEN_1200);
 
@@ -195,8 +196,8 @@ for d = 1:length(DIR_LIST)
                             IMG_high  = SAR_Imaging(RCMC_crop, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
                             roi_crop = abs(IMG_high(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
                             norm_L_high = single(minmaxnormalize_image(roi_crop, V_MAX_Q_L, V_MIN_Q_L));
-                            imagesc(norm_L_high);axis image;colormap gray;colorbar;
-                            ssim(norm_L_high, img_gt_l_600)
+                            % imagesc(norm_L_high);axis image;colormap gray;colorbar;
+                            % ssim(norm_L_high, img_gt_l_600)
                             % 距离向上采样后再进行 1bit 阈值量化，虽然仍是 1bit 信号，但由于带限插值与相干成像增益，
                             % 重建图像的线性幅度分布可能更接近 60MHz GT，而不再与 180MHz 直降采样链路一致。
                             % roi_crop = roi_crop / prctile(roi_crop(:), 99);
@@ -236,7 +237,7 @@ for d = 1:length(DIR_LIST)
                             IMG_mix  = SAR_Imaging(RCMC_mix, S60.lambda, S60.Fs, S60.R0, S60.C, S60.v, S60.tnan, S60.Ta, S60.prf);
                             roi_mix = abs(IMG_mix(S60.nrn/2-S60.R_total/2+1:S60.nrn/2+S60.R_total/2, S60.nan/2-S60.A_num/2:S60.nan/2+S60.A_num/2-1));
                             norm_L_mix = single(minmaxnormalize_image(roi_mix, V_MAX_60_L, V_MIN_60_L));
-                            imagesc(norm_L_mix);axis image;colormap gray;
+                            % imagesc(norm_L_mix);axis image;colormap gray;
                             seq_input_L(:,:,k) = crop_center(norm_L_mix,  PATCH_SIZE);
                 
                         otherwise
@@ -287,13 +288,12 @@ fprintf('\n🎉 全部完成。\n');
 
 % 获取全局掩膜
 function global_mode_mask_512 = build_global_mode_mask_512(logic_len)
-    assert(logic_len == 3584, '当前固定逻辑长度应为 3584');
+    assert(logic_len == 2304, '当前固定逻辑长度应为 2304');
     global_mode_mask_512 = false(1, logic_len);  % false=low, true=high
 
-    % H(640) - L(896) - H(512) - L(896) - H(640)
-    global_mode_mask_512(1:640)       = true;
-    global_mode_mask_512(1537:2048)   = true;
-    global_mode_mask_512(2945:3584)   = true;
+    % H(768) - L(768) - H(768)
+    global_mode_mask_512(1:768)       = true;
+    global_mode_mask_512(1536+1:2304)   = true;
 end
 
 % 裁剪4000+的整体信号块
@@ -313,14 +313,14 @@ end
 
 % 一次生成全局RT阈值
 function [U_master_seq, sigma_seq, A_rt] = build_master_threshold_seq(seq60_input, q, As)
-    seq_up = range_upsample_fft(seq60_input, q);   % [1200*3 x (4272)]
+    seq_up = range_upsample_fft(seq60_input, q);   % [q*1200 x 2992]
     
     % 上采样后的阈值和没有上采样的阈值是一致的，这里可以统一用sigma_seq
     sigma_seq = sqrt(2 / pi) * mean(abs(seq_up(:)));
     A_rt = As * sigma_seq;
 
     phi_seq = 2 * pi * rand(size(seq_up, 1), 1);     % 序列级唯一随机相位
-    U_master_seq = A_rt * exp(1i * phi_seq);         % [1 x (4272)]
+    U_master_seq = A_rt * exp(1i * phi_seq);         % [q*1200 x 1]
 end
 
 % 从整段序列信号中截取一patch的信号（1200，1200）
